@@ -1,6 +1,4 @@
 // membro_flow_2.js
-// FLUXO 2 - ADICIONAR SALDO COM PIX AUTOMÁTICO
-
 const { delay } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 
@@ -8,62 +6,21 @@ const PIX_CONFIG = {
   VALORES_MENU: [500, 1000, 800, 2000],
   VALOR_MINIMO: 500,
   VALOR_MAXIMO: 50000,
-
   PIX_KEY: process.env.PIX_KEY || 'pix@doguinhastore.com',
   PIX_NOME: 'DOGUINHA STORE',
   PIX_CIDADE: 'SAO PAULO',
-
   EXPIRACAO_MINUTOS: 2,
   DELAY_GERACAO_MS: 1200,
-
-  MSG_MENU_PIX:
-    `💸 *MENU DE OPÇÕES DE PIX* 💸\n\n` +
-    `Escolha um dos valores disponíveis para recarregar sua conta ou selecione "Digite outro valor" para inserir um valor personalizado.`,
-
-  MSG_GERANDO_PAGAMENTO:
-    `⏳ *Gerando pagamento...*\n\nAguarde um momento enquanto criamos seu PIX.`,
-
+  MSG_MENU_PIX: `💸 *MENU DE OPÇÕES DE PIX* 💸\n\nEscolha um dos valores disponíveis para recarregar sua conta ou selecione "Digite outro valor" para inserir um valor personalizado.`,
+  MSG_GERANDO_PAGAMENTO: `⏳ *Gerando pagamento...*\n\nAguarde um momento enquanto criamos seu PIX.`,
   MSG_PAGAMENTO_GERADO: `✅ *Pagamento gerado com sucesso!*`,
-
-  MSG_PAGAMENTO_PENDENTE: (id, valor) =>
-    `⚠️ *PAGAMENTO PENDENTE!*\n\n` +
-    `Desculpe, você já possui um pagamento em aberto.\n` +
-    `Pague a cobrança anterior ou aguarde o vencimento para gerar um novo pagamento.\n\n` +
-    `🆔 *ID:* ${id}\n` +
-    `💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
-
-  MSG_PIX_INFO: (id, valor, vencimento, expiracaoMin) =>
-    `💰 *ADICIONAR SALDO COM PIX AUTOMÁTICO* 💠\n\n` +
-    `⚠️ Você está prestes a adicionar saldo ao bot!\n\n` +
-    `Escaneie o QR Code acima ou utilize o código PIX enviado abaixo.\n\n` +
-    `O PIX expira em ${expiracaoMin} minutos.\n\n` +
-    `O saldo será creditado automaticamente após a confirmação do pagamento.\n\n` +
-    `⚠️ *ADICIONE APENAS O QUE FOR USAR!*\n` +
-    `Não realizamos reembolsos.\n\n` +
-    `━━━━━━━━❪❃❫━━━━━━━━\n` +
-    `🆔 *ID da Compra:* ${id}\n` +
-    `💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n` +
-    `📅 *Vencimento:* ${vencimento}\n` +
-    `━━━━━━━━❪❃❫━━━━━━━━\n\n` +
-    `🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
-
-  MSG_CODIGO_PRONTO:
-    `📋 *Seu código de pagamento está pronto.*\n\nClique abaixo para copiar.`,
-
-  MSG_DIGITAR_VALOR: (min, max) =>
-    `💰 *ADICIONAR SALDO*\n\n` +
-    `Qual valor deseja recarregar?\n\n` +
-    `Informe um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\n` +
-    `Digite o valor desejado abaixo.\n\n⏳ Aguardando sua resposta...`,
-
-  MSG_VALOR_INVALIDO: (min, max) =>
-    `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
-
-  MSG_CANCELADO:
-    `❌ *Operação cancelada com sucesso.*\n\nNada foi descontado do seu saldo.`,
-
+  MSG_PAGAMENTO_PENDENTE: (id, valor) => `⚠️ *PAGAMENTO PENDENTE!*\n\nDesculpe, você já possui um pagamento em aberto.\nPague a cobrança anterior ou aguarde o vencimento para gerar um novo pagamento.\n\n🆔 *ID:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
+  MSG_PIX_INFO: (id, valor, vencimento, expiracaoMin) => `💰 *ADICIONAR SALDO COM PIX AUTOMÁTICO* 💠\n\n⚠️ Você está prestes a adicionar saldo ao bot!\n\nEscaneie o QR Code acima ou utilize o código PIX enviado abaixo.\n\nO PIX expira em ${expiracaoMin} minutos.\n\nO saldo será creditado automaticamente após a confirmação do pagamento.\n\n⚠️ *ADICIONE APENAS O QUE FOR USAR!*\nNão realizamos reembolsos.\n\n━━━━━━━━❪❃❫━━━━━━━━\n🆔 *ID da Compra:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n📅 *Vencimento:* ${vencimento}\n━━━━━━━━❪❃❫━━━━━━━━\n\n🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
+  MSG_CODIGO_PRONTO: `📋 *Seu código de pagamento está pronto.*\n\nClique abaixo para copiar.`,
+  MSG_DIGITAR_VALOR: (min, max) => `💰 *ADICIONAR SALDO*\n\nQual valor deseja recarregar?\n\nInforme um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\nDigite o valor desejado abaixo.\n\n⏳ Aguardando sua resposta...`,
+  MSG_VALOR_INVALIDO: (min, max) => `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
+  MSG_CANCELADO: `❌ *Operação cancelada com sucesso.*\n\nNada foi descontado do seu saldo.`,
   PALAVRAS_CANCELAR: ['cancelar', 'cancel', 'sair', 'voltar'],
-
   BOTAO_DIGITAR_OUTRO: '✏️ Digitar outro valor',
   BOTAO_MENU_PRINCIPAL: '🏠 Menu Principal',
   BOTAO_MENU_PIX: '💸 Menu PIX',
@@ -83,11 +40,7 @@ function formatarValor(centavos) {
 }
 
 function limparAscii(str) {
-  return String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^A-Za-z0-9@._\- ]/g, '')
-    .trim();
+  return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9@._\- ]/g, '').trim();
 }
 
 function crc16CCITT(str) {
@@ -106,17 +59,14 @@ function gerarPixCode({ chave, nome, cidade, valor, txid }) {
     const v = String(value);
     return id + String(v.length).padStart(2, '0') + v;
   };
-
   const chaveLimpa = limparAscii(chave);
   const nomeLimpo = limparAscii(nome).toUpperCase().substring(0, 25);
   const cidadeLimpa = limparAscii(cidade).toUpperCase().substring(0, 15);
   const txidLimpo = (txid || '***').replace(/[^A-Za-z0-9]/g, '').substring(0, 25) || '***';
-
   const gui = emv('00', 'BR.GOV.BCB.PIX');
   const pixKey = emv('01', chaveLimpa);
   const merchantAccount = emv('26', gui + pixKey);
   const additionalData = emv('62', emv('05', txidLimpo));
-
   let payload = '';
   payload += emv('00', '01');
   payload += merchantAccount;
@@ -128,7 +78,6 @@ function gerarPixCode({ chave, nome, cidade, valor, txid }) {
   payload += emv('60', cidadeLimpa);
   payload += additionalData;
   payload += '6304';
-
   const crc = crc16CCITT(payload).toString(16).toUpperCase().padStart(4, '0');
   return payload + crc;
 }
@@ -145,34 +94,14 @@ function verificarPagamentoPendente(userJid) {
 
 function parseValor(texto) {
   if (!texto) return null;
-  const limpo = texto
-    .toString()
-    .replace(/R\$/gi, '')
-    .replace(/\s/g, '')
-    .replace(',', '.')
-    .trim();
+  const limpo = texto.toString().replace(/R\$/gi, '').replace(/\s/g, '').replace(',', '.').trim();
   const numero = parseFloat(limpo);
   if (isNaN(numero) || numero <= 0) return null;
   return Math.round(numero * 100);
 }
 
-// Helpers de botão compatíveis com Baileys 7.3.0 (interactive.nativeFlow)
 function btnReply(text, id) {
-  const params = JSON.stringify({ display_text: text, id });
-  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
-}
-
-function btnCopy(text, code) {
-  const params = JSON.stringify({ display_text: text, copy_code: code });
-  return {
-    type: 'cta_copy',
-    name: 'cta_copy',
-    text,
-    code,
-    copy_code: code,
-    buttonParamsJson: params,
-    paramsJson: params,
-  };
+  return { type: 'quick_reply', id, text };
 }
 
 // ============================================================================
@@ -194,13 +123,16 @@ async function enviarMenuPix(sock, jid) {
   });
 }
 
-async function enviarBotaoCopiarInstagram(sock, jid, texto, codigo, displayText = PIX_CONFIG.BOTAO_COPIAR_PIX) {
+// Botão cta_copy isolado (não misturar com quick_reply na mesma mensagem)
+async function enviarBotaoCopiar(sock, jid, texto, codigo, displayText = PIX_CONFIG.BOTAO_COPIAR_PIX) {
   await sock.sendMessage(jid, {
     interactive: {
       body: texto,
       footer: PIX_CONFIG.PIX_NOME,
       nativeFlow: {
-        buttons: [btnCopy(displayText, codigo)],
+        buttons: [
+          { type: 'cta_copy', text: displayText, code: codigo },
+        ],
       },
     },
   });
@@ -209,13 +141,15 @@ async function enviarBotaoCopiarInstagram(sock, jid, texto, codigo, displayText 
 async function enviarPagamentoPendente(sock, jid, pendente) {
   const texto = PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor);
 
+  // 1ª mensagem: cta_copy sozinho
+  await enviarBotaoCopiar(sock, jid, texto, pendente.pixCode);
+
+  // 2ª mensagem: botões de menu (quick_reply)
   await sock.sendMessage(jid, {
     interactive: {
-      body: texto,
-      footer: PIX_CONFIG.PIX_NOME,
+      body: 'Escolha uma opção:',
       nativeFlow: {
         buttons: [
-          btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
           btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
           btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
         ],
@@ -226,7 +160,6 @@ async function enviarPagamentoPendente(sock, jid, pendente) {
 
 async function gerarEEnviarPix(sock, jid, userJid, valor) {
   const msgGerando = await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_GERANDO_PAGAMENTO });
-
   await delay(PIX_CONFIG.DELAY_GERACAO_MS);
 
   const idPagamento = gerarIdPagamento();
@@ -261,17 +194,11 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
-  await enviarBotaoCopiarInstagram(sock, jid, PIX_CONFIG.MSG_CODIGO_PRONTO, pixCode, PIX_CONFIG.BOTAO_COPIAR_PIX);
+  // Botão copiar código (cta_copy isolado)
+  await enviarBotaoCopiar(sock, jid, PIX_CONFIG.MSG_CODIGO_PRONTO, pixCode, PIX_CONFIG.BOTAO_COPIAR_PIX);
 
-  const pagamento = {
-    id: idPagamento,
-    valor,
-    pixCode,
-    expiraEm: vencimento.getTime(),
-    criadoEm: agora.getTime(),
-  };
+  const pagamento = { id: idPagamento, valor, pixCode, expiraEm: vencimento.getTime(), criadoEm: agora.getTime() };
   pagamentosPendentes.set(userJid, pagamento);
-
   setTimeout(() => {
     const atual = pagamentosPendentes.get(userJid);
     if (atual && atual.id === idPagamento) pagamentosPendentes.delete(userJid);
@@ -284,9 +211,7 @@ async function enviarPedirValor(sock, jid) {
   await sock.sendMessage(jid, {
     interactive: {
       body: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
-      nativeFlow: {
-        buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')],
-      },
+      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')] },
     },
   });
 }
@@ -295,9 +220,7 @@ async function enviarCancelado(sock, jid) {
   await sock.sendMessage(jid, {
     interactive: {
       body: PIX_CONFIG.MSG_CANCELADO,
-      nativeFlow: {
-        buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
-      },
+      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')] },
     },
   });
 }
@@ -313,17 +236,11 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
       return enviarMenuPix(sock, jid);
     }
-
-    if (buttonId === 'menu_pix') {
-      return enviarMenuPix(sock, jid);
-    }
+    if (buttonId === 'menu_pix') return enviarMenuPix(sock, jid);
 
     if (buttonId && buttonId.startsWith('pix_valor_')) {
       const valor = parseInt(buttonId.replace('pix_valor_', ''), 10);
-      if (isNaN(valor) || valor <= 0) {
-        await sock.sendMessage(jid, { text: '⚠️ Valor inválido.' });
-        return;
-      }
+      if (isNaN(valor) || valor <= 0) return sock.sendMessage(jid, { text: '⚠️ Valor inválido.' });
       const pendente = verificarPagamentoPendente(userJid);
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
       return gerarEEnviarPix(sock, jid, userJid, valor);
@@ -348,15 +265,10 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
         estadosUsuario.delete(userJid);
         return enviarCancelado(sock, jid);
       }
-
       const valor = parseValor(texto);
       if (valor === null || valor < PIX_CONFIG.VALOR_MINIMO || valor > PIX_CONFIG.VALOR_MAXIMO) {
-        await sock.sendMessage(jid, {
-          text: PIX_CONFIG.MSG_VALOR_INVALIDO(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
-        });
-        return;
+        return sock.sendMessage(jid, { text: PIX_CONFIG.MSG_VALOR_INVALIDO(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO) });
       }
-
       estadosUsuario.delete(userJid);
       const pendente = verificarPagamentoPendente(userJid);
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
@@ -364,16 +276,12 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
     }
 
     if (buttonId === 'menu_principal') {
-      await sock.sendMessage(jid, { text: '🏠 Retornando ao menu principal...' });
-      return;
+      return sock.sendMessage(jid, { text: '🏠 Retornando ao menu principal...' });
     }
-
-    if (buttonId) await enviarMenuPix(sock, jid);
+    if (buttonId) return enviarMenuPix(sock, jid);
   } catch (error) {
     console.error('[FLOW2] Erro:', error);
-    try {
-      await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' });
-    } catch (_) {}
+    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
@@ -381,7 +289,7 @@ module.exports = {
   processarFluxoAdicionarSaldo,
   enviarMenuPix,
   enviarPagamentoPendente,
-  enviarBotaoCopiarInstagram,
+  enviarBotaoCopiar,
   gerarEEnviarPix,
   verificarPagamentoPendente,
   gerarPixCode,
