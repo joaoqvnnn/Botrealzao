@@ -22,7 +22,8 @@ const CONTA_CONFIG = {
 const estadosBonus = new Map();
 
 function btnReply(text, id) {
-  return { type: 'quick_reply', text, id };
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
 
 function obterDadosConta(usuario) {
@@ -46,8 +47,7 @@ function gerarPdfBuffer(usuario) {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
 
-      const agora = new Date();
-      const dataHora = agora.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+      const dataHora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
       doc.fontSize(20).text(CONTA_CONFIG.LOJA_NOME, { align: 'center' });
       doc.moveDown(0.3);
@@ -105,7 +105,6 @@ async function enviarMinhaConta(sock, jid, usuario) {
   });
 }
 
-// Apenas o PDF com a legenda (sem mensagem extra de botões)
 async function enviarMinhasCompras(sock, jid, usuario) {
   try {
     const pdfBuffer = await gerarPdfBuffer(usuario);
@@ -132,13 +131,15 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
         footer: CONTA_CONFIG.LOJA_NOME,
         nativeFlow: {
           buttons: [
-            btnReply('🏠 Menu Principal', 'menu_principal'),
+            btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
             btnReply('📋 Minha Conta', 'menu_minha_conta'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
           ],
         },
       },
     });
   }
+
   const estado = estadosBonus.get(userJid) || {};
   estado.aguardandoValorBonus = true;
   estado.bonusDisponivel = bonus;
@@ -163,12 +164,16 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
       });
     }
   }, CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS * 1000);
+
   estadosBonus.set(userJid, estado);
+
   await sock.sendMessage(jid, {
     interactive: {
       body: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
       footer: CONTA_CONFIG.LOJA_NOME,
-      nativeFlow: { buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')] },
+      nativeFlow: {
+        buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')],
+      },
     },
   });
 }
@@ -185,9 +190,11 @@ async function processarValorBonus(sock, jid, userJid, textoRecebido, usuario) {
   estado.aguardandoValorBonus = false;
   estado.timer = null;
   estadosBonus.set(userJid, estado);
+
   const saldoAnterior = usuario.saldo || 0;
   usuario.saldo = saldoAnterior + valor;
   usuario.bonus = estado.bonusDisponivel - valor;
+
   await sock.sendMessage(jid, {
     interactive: {
       body: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
@@ -237,7 +244,6 @@ async function processarFluxoConta(sock, jid, userJid, buttonId, textoRecebido, 
     if (buttonId === 'menu_principal') return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
   } catch (error) {
     console.error('[FLOW4] Erro:', error);
-    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
