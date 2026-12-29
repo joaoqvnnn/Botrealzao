@@ -105,13 +105,15 @@ function parseValor(texto) {
 }
 
 function btnReply(text, id) {
-  return { type: 'quick_reply', text, id };
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
 
 function btnCopy(text, code) {
   const params = JSON.stringify({ display_text: text, copy_code: code });
   return {
     type: 'cta_copy',
+    name: 'cta_copy',
     text,
     code,
     copy_code: code,
@@ -119,10 +121,6 @@ function btnCopy(text, code) {
     paramsJson: params,
   };
 }
-
-// ============================================================================
-// ENVIO DE MENSAGENS
-// ============================================================================
 
 async function enviarMenuPix(sock, jid) {
   const botoes = PIX_CONFIG.VALORES_MENU.map(valor =>
@@ -140,7 +138,6 @@ async function enviarMenuPix(sock, jid) {
   });
 }
 
-// Pagamento pendente em UMA única mensagem com copiar + Menu PIX + Menu Principal
 async function enviarPagamentoPendente(sock, jid, pendente) {
   await sock.sendMessage(jid, {
     interactive: {
@@ -193,7 +190,6 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
-  // Botão Copiar código
   await sock.sendMessage(jid, {
     interactive: {
       body: PIX_CONFIG.MSG_CODIGO_PRONTO,
@@ -233,10 +229,6 @@ async function enviarCancelado(sock, jid) {
     },
   });
 }
-
-// ============================================================================
-// HANDLER PRINCIPAL
-// ============================================================================
 
 async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey) {
   try {
@@ -290,7 +282,6 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
     if (buttonId) return enviarMenuPix(sock, jid);
   } catch (error) {
     console.error('[FLOW2] Erro:', error);
-    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
