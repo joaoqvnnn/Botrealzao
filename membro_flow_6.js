@@ -1,9 +1,14 @@
 // membro_flow_6.js
 const { jidNormalizedUser } = require('@whiskeysockets/baileys');
+const fs = require('fs');
+const path = require('path');
+
+const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info_baileys';
+const AVISOS_FILE = path.join(AUTH_FOLDER, 'avisos_estoque.json');
 
 const SEGURANCA_CONFIG = {
   LOJA_NOME: 'DOGUINHA STORE',
-  RATE_LIMIT_MAX_MENSAGENS: 6,
+  RATE_LIMIT_MAX_MENSAGENS: 8,
   RATE_LIMIT_JANELA_SEGUNDOS: 10,
   RATE_LIMIT_BLOQUEIO_SEGUNDOS: 497,
   PRODUTOS_AVISO: [
@@ -18,10 +23,6 @@ const SEGURANCA_CONFIG = {
     `🚫 *ACESSO TEMPORARIAMENTE BLOQUEADO*\n\nIdentificamos um excesso de solicitações na sua conta.\nPor segurança, seu acesso foi temporariamente limitado.\n\n⏳ Tente novamente em: *${tempoFormatado}*\n\nO acesso será liberado automaticamente.`,
   MSG_BLOQUEIO_SAIDA:
     `🚫 *ACESSO REVOGADO*\n\nDetectamos que você saiu do nosso *Canal* ou *Grupo*.\n\nPara continuar usando nossos serviços, é obrigatório permanecer inscrito em ambos.\n\nEntre novamente no Canal e no Grupo e clique em *Verificar Participação*.`,
-  MSG_AVISO_TITLE: '📦 Central de Avisos',
-  MSG_AVISO_BODY: `Gerencie suas notificações de estoque.\n\nEscolha os produtos e a ação desejada tocando no botão abaixo:`,
-  MSG_AVISO_FOOTER: 'DOGUINHA STORE',
-  MSG_AVISO_BOTAO: '🔔 Abrir Central de Avisos',
   MSG_AVISO_SALVO: (ativos, acao) =>
     `✅ *Preferências salvas!*\n\nAção: *${acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*\n\n` +
     (ativos.length > 0 ? `Produtos monitorados:\n${ativos.map(p => `📦 ${p.nome}`).join('\n')}` : `Nenhum produto selecionado para aviso.`),
@@ -30,6 +31,11 @@ const SEGURANCA_CONFIG = {
 const rateLimitEstado = new Map();
 const avisosEstoqueEstado = new Map();
 const participacaoEstado = new Map();
+const enquetesEstoque = new Map();
+
+function formatarLabelProduto(p) {
+  return `${p.nome} • Est: ${p.estoque}`;
+}
 
 function formatarTempo(segundos) {
   const min = Math.floor(segundos / 60);
@@ -37,7 +43,30 @@ function formatarTempo(segundos) {
   return `${min}m ${seg.toString().padStart(2, '0')}s`;
 }
 
-function btnReply(text, id) { return { type: 'quick_reply', id, text }; }
+function btnReply(text, id) {
+  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+}
+
+function carregarAvisosEstoque() {
+  try {
+    if (fs.existsSync(AVISOS_FILE)) {
+      const data = JSON.parse(fs.readFileSync(AVISOS_FILE, 'utf8'));
+      for (const [k, v] of Object.entries(data || {})) {
+        avisosEstoqueEstado.set(k, v);
+      }
+    }
+  } catch (_) {}
+}
+
+function salvarAvisosEstoque() {
+  try {
+    const dir = path.dirname(AVISOS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const obj = {};
+    for (const [k, v] of avisosEstoqueEstado.entries()) obj[k] = v;
+    fs.writeFileSync(AVISOS_FILE, JSON.stringify(obj, null, 2));
+  } catch (_) {}
+}
 
 // ============================================================================
 // RATE LIMIT
@@ -71,9 +100,7 @@ function verificarRateLimit(userJid) {
 }
 
 async function enviarBloqueioTemporario(sock, jid, tempoRestante) {
-  await sock.sendMessage(jid, {
-    text: SEGURANCA_CONFIG.MSG_BLOQUEIO_TEMPORARIO(formatarTempo(tempoRestante)),
-  });
+  await sock.sendMessage(jid, { text: SEGURANCA_CONFIG.MSG_BLOQUEIO_TEMPORARIO(formatarTempo(tempoRestante)) });
 }
 
 async function verificarParticipacaoContinua(sock, userJid, grupoJid) {
@@ -99,115 +126,135 @@ async function revogarAcesso(sock, jid, userJid) {
 }
 
 // ============================================================================
-// CENTRAL DE AVISOS — usando `list` (renderiza em todos os apps)
+// CENTRAL DE AVISOS (Enquete multi-seleção + persistência real)
 // ============================================================================
 
 async function enviarAvisoEstoque(sock, jid, userJid) {
   const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
+  const values = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(formatarLabelProduto);
 
-  const rowsProdutos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => {
-    const marcado = estado.produtosAtivos.includes(p.id);
-    return {
-      id: `aviso_toggle_${p.id}`,
-      title: `${marcado ? '✅' : '⬜'} ${p.nome}`,
-      description: `📦 Estoque: ${p.estoque} • R$ ${(p.preco / 100).toFixed(2).replace('.', ',')}`,
-    };
+  const pollMsg = await sock.sendMessage(jid, {
+    poll: {
+      name: `📦 Central de Avisos — Marque os produtos (pode marcar vários)`,
+      values,
+      selectableCount: values.length,
+    },
   });
 
-  const sections = [
-    { title: '📦 Produtos (Toque para marcar/desmarcar)', rows: rowsProdutos },
-    {
-      title: '⚙️ Ação nos avisos',
-      rows: [
-        { id: 'aviso_acao_ativar', title: '✅ Ativar avisos', description: 'Ativar notificações dos produtos marcados' },
-        { id: 'aviso_acao_desativar', title: '❌ Desativar avisos', description: 'Desativar notificações dos produtos marcados' },
-        { id: 'aviso_ativar_todos', title: '🔔 Ativar Todos', description: 'Marcar todos os produtos' },
-        { id: 'aviso_desativar_todos', title: '🔕 Desativar Todos', description: 'Desmarcar todos os produtos' },
-      ],
-    },
-    {
-      title: '✅ Finalizar',
-      rows: [
-        { id: 'aviso_continuar', title: '💾 Continuar / Salvar', description: 'Salvar preferências de aviso' },
-        { id: 'menu_principal', title: '🏠 Menu Principal', description: 'Voltar ao menu inicial' },
-      ],
-    },
-  ];
+  if (pollMsg?.key?.id) {
+    enquetesEstoque.set(pollMsg.key.id, { userJid, criadoEm: Date.now() });
+  }
+
+  const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
 
   await sock.sendMessage(jid, {
-    list: {
-      title: SEGURANCA_CONFIG.MSG_AVISO_TITLE,
-      body: `${SEGURANCA_CONFIG.MSG_AVISO_BODY}\n\nAção atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*`,
-      footer: SEGURANCA_CONFIG.MSG_AVISO_FOOTER,
-      buttonText: SEGURANCA_CONFIG.MSG_AVISO_BOTAO,
-      sections,
-    },
+    text:
+      `📦 *CENTRAL DE AVISOS*\n\n` +
+      `Marque *um ou mais produtos* na enquete acima e toque em *Votar/Enviar*.\n\n` +
+      `Ativos atualmente (${ativos.length}):\n` +
+      (ativos.length > 0 ? ativos.map(p => `✅ ${p.nome}`).join('\n') : '_Nenhum_') +
+      `\n\nAção atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*`,
+    footer: SEGURANCA_CONFIG.LOJA_NOME,
+    buttons: [
+      btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
+      btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
+      btnReply('🏠 Menu Principal', 'menu_principal'),
+    ],
   });
 }
 
-async function toggleAvisoProduto(sock, jid, userJid, produtoId) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  const idx = estado.produtosAtivos.indexOf(produtoId);
-  if (idx >= 0) estado.produtosAtivos.splice(idx, 1);
-  else estado.produtosAtivos.push(produtoId);
-  avisosEstoqueEstado.set(userJid, estado);
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
+async function processarVotoEnquete(sock, msg, userJid) {
+  try {
+    const pollMsg = msg.message?.pollUpdateMessage;
+    if (!pollMsg) return false;
+    const pollId = pollMsg.pollCreationMessageKey?.id;
+    if (!pollId) return false;
 
-async function ativarTodosAvisos(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || {};
-  estado.produtosAtivos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => p.id);
-  estado.acao = 'ativar';
-  avisosEstoqueEstado.set(userJid, estado);
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
+    const registro = enquetesEstoque.get(pollId);
+    if (!registro) return false;
 
-async function desativarTodosAvisos(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || {};
-  estado.produtosAtivos = [];
-  estado.acao = 'desativar';
-  avisosEstoqueEstado.set(userJid, estado);
-  await enviarAvisoEstoque(sock, jid, userJid);
+    let nomesSelecionados = [];
+    try {
+      const decrypted = await sock.decryptPollVote(msg);
+      const opts = decrypted?.selectedOptions || [];
+      nomesSelecionados = opts.map(o => (typeof o === 'string' ? o : o?.name)).filter(Boolean);
+    } catch (e) {
+      console.warn('[FLOW6] decryptPollVote falhou:', e.message);
+      return true;
+    }
+
+    const idsSelecionados = [];
+    for (const p of SEGURANCA_CONFIG.PRODUTOS_AVISO) {
+      const label = formatarLabelProduto(p);
+      if (nomesSelecionados.some(n => n === label || n.includes(p.nome) || n.includes(p.id))) {
+        idsSelecionados.push(p.id);
+      }
+    }
+
+    const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
+    estado.produtosAtivos = idsSelecionados;
+    avisosEstoqueEstado.set(userJid, estado);
+    salvarAvisosEstoque();
+
+    const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
+    const jid = msg.key.remoteJid;
+
+    await sock.sendMessage(jid, {
+      text:
+        `✅ *Produtos marcados (${ativos.length}):*\n\n` +
+        (ativos.length > 0 ? ativos.map(p => `📦 ${p.nome}`).join('\n') : '_Nenhum produto marcado_') +
+        `\n\nEscolha a ação para os produtos marcados:`,
+      footer: SEGURANCA_CONFIG.LOJA_NOME,
+      buttons: [
+        btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
+        btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
+        btnReply('🏠 Menu Principal', 'menu_principal'),
+      ],
+    });
+
+    return true;
+  } catch (e) {
+    console.error('[FLOW6] Erro voto enquete:', e);
+    return false;
+  }
 }
 
 async function salvarAvisos(sock, jid, userJid) {
   const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
+  salvarAvisosEstoque();
   const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
   await sock.sendMessage(jid, {
-    interactive: {
-      body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao || 'ativar'),
-      nativeFlow: {
-        buttons: [btnReply('📦 Editar Avisos', 'menu_aviso_estoque'), btnReply('🏠 Menu Principal', 'menu_principal')],
-      },
-    },
+    text: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao || 'ativar'),
+    footer: SEGURANCA_CONFIG.LOJA_NOME,
+    buttons: [
+      btnReply('📦 Editar Avisos', 'menu_aviso_estoque'),
+      btnReply('🏠 Menu Principal', 'menu_principal'),
+    ],
   });
 }
-
-// ============================================================================
-// HANDLER PRINCIPAL
-// ============================================================================
 
 async function processarFluxoSeguranca(sock, jid, userJid, buttonId, textoRecebido, usuario) {
   try {
     if (buttonId === 'menu_aviso_estoque') return enviarAvisoEstoque(sock, jid, userJid);
-    if (buttonId && buttonId.startsWith('aviso_toggle_')) {
-      return toggleAvisoProduto(sock, jid, userJid, buttonId.replace('aviso_toggle_', ''));
-    }
-    if (buttonId === 'aviso_ativar_todos') return ativarTodosAvisos(sock, jid, userJid);
-    if (buttonId === 'aviso_desativar_todos') return desativarTodosAvisos(sock, jid, userJid);
 
-    if (buttonId === 'aviso_acao_ativar') {
+    if (buttonId === 'aviso_acao_ativar' || buttonId === 'aviso_ativar_todos') {
       const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [] };
+      if (buttonId === 'aviso_ativar_todos') {
+        estado.produtosAtivos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => p.id);
+      }
       estado.acao = 'ativar';
       avisosEstoqueEstado.set(userJid, estado);
-      return enviarAvisoEstoque(sock, jid, userJid);
+      return salvarAvisos(sock, jid, userJid);
     }
-    if (buttonId === 'aviso_acao_desativar') {
+
+    if (buttonId === 'aviso_acao_desativar' || buttonId === 'aviso_desativar_todos') {
       const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [] };
+      if (buttonId === 'aviso_desativar_todos') estado.produtosAtivos = [];
       estado.acao = 'desativar';
       avisosEstoqueEstado.set(userJid, estado);
-      return enviarAvisoEstoque(sock, jid, userJid);
+      return salvarAvisos(sock, jid, userJid);
     }
+
     if (buttonId === 'aviso_continuar') return salvarAvisos(sock, jid, userJid);
     if (buttonId === 'menu_principal') return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
   } catch (error) {
@@ -216,16 +263,6 @@ async function processarFluxoSeguranca(sock, jid, userJid, buttonId, textoRecebi
   }
 }
 
+carregarAvisosEstoque();
+
 module.exports = {
-  processarFluxoSeguranca,
-  verificarRateLimit,
-  enviarBloqueioTemporario,
-  verificarParticipacaoContinua,
-  revogarAcesso,
-  enviarAvisoEstoque,
-  salvarAvisos,
-  SEGURANCA_CONFIG,
-  rateLimitEstado,
-  avisosEstoqueEstado,
-  participacaoEstado,
-};
