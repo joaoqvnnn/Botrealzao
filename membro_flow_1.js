@@ -1,209 +1,491 @@
 // membro_flow_1.js
-// Fluxo 1: Verificação de Canal/Grupo e Menu Principal
-// Autor: Doguinha Store Bot
+// ============================================================================
+// FLUXO 1 - PONTO DE ENTRADA PRINCIPAL DO BOT
+// Verificação Canal/Grupo + Menu Principal + Roteamento para fluxos 2 a 6
+// ============================================================================
+// Dependências: membro_flow_2, membro_flow_3, membro_flow_4, membro_flow_5, membro_flow_6
+// ============================================================================
 
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, delay, jidNormalizedUser, isJidGroup, isJidNewsletter } = require('@whiskeysockets/baileys');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  delay,
+  jidNormalizedUser,
+  isJidGroup,
+  isJidNewsletter,
+  fetchLatestBaileysVersion,
+} = require('@whiskeysockets/baileys');
 const pino = require('pino');
-const fs = require('fs');
 
-// ========== CONFIGURAÇÕES ==========
+// ---------- IMPORTAÇÃO DOS FLUXOS ----------
+const flow2 = require('./membro_flow_2'); // Adicionar Saldo / PIX
+const flow3 = require('./membro_flow_3'); // Assinaturas Premium
+const flow4 = require('./membro_flow_4'); // Minha Conta / Compras / Bônus
+const flow5 = require('./membro_flow_5'); // Associados / Suporte
+const flow6 = require('./membro_flow_6'); // Aviso Estoque / Segurança
+
+// ============================================================================
+// CONFIGURAÇÕES GLOBAIS
+// ============================================================================
 const CONFIG = {
-  // Substitua pelos JIDs reais do seu Canal e Grupo
-  CANAL_JID: '1234567890@newsletter', // ex: '1234567890@newsletter'
-  GRUPO_JID: '1234567890@g.us',       // ex: '1234567890@g.us'
-  // Link do Canal e do Grupo para os botões
+  // --- JIDs do Canal e Grupo (SUBSTITUA PELOS REAIS) ---
+  CANAL_JID: '1234567890@newsletter',
+  GRUPO_JID: '1234567890@g.us',
+
+  // --- Links para os botões ---
   CANAL_LINK: 'https://whatsapp.com/channel/SEU_CODIGO',
   GRUPO_LINK: 'https://chat.whatsapp.com/SEU_CODIGO',
-  // Nome da loja
+
+  // --- Identidade da loja ---
   LOJA_NOME: 'DOGUINHA STORE',
-  // Mensagens editáveis (depois virão do painel admin)
-  MSG_ACESSO_RESTRITO: `🔒 *ACESSO RESTRITO*\n\nPara utilizar nosso serviço é obrigatório se inscrever no nosso *Canal* e no nosso *Grupo*.\n\n1️⃣ Entre no Canal\n2️⃣ Entre no Grupo\n\n⚡ A liberação é automática assim que você entrar nos dois!`,
-  MSG_BEM_VINDO: (nome, numero, saldo) => `🎉 *BEM-VINDO(A) À ${CONFIG.LOJA_NOME}!*\n🙆. ${nome}\n👤 *NÚMERO:* ${numero}\n💰 *SALDO:* R$ ${saldo}\n━━━━━━━━━━━━━━━━━━━━\n\n🚀 *STREAMINGS COM PREÇO DE REVENDA!*\n\nTenha acesso a contas de diversos serviços com preços especiais para uso próprio ou revenda. 💰\n\n⚠️ Reembolso somente em saldo no bot.`,
+
+  // --- Reconexão ---
+  RECONNECT_DELAY_MS: 5000,
+
+  // --- Participação: intervalo de re-verificação (5 min) ---
+  PARTICIPACAO_CHECK_MS: 5 * 60 * 1000,
+
+  // --- Mensagens editáveis (virão do painel admin depois) ---
+  MSG_ACESSO_RESTRITO:
+    `🔒 *ACESSO RESTRITO*\n\n` +
+    `Para utilizar nosso serviço é obrigatório se inscrever no nosso *Canal* e no nosso *Grupo*.\n\n` +
+    `1️⃣ Entre no Canal\n` +
+    `2️⃣ Entre no Grupo\n\n` +
+    `⚡ A liberação é automática assim que você entrar nos dois!`,
+
+  MSG_NAO_INSCRITO:
+    `⚠️ Você ainda não está inscrito no *Canal* e no *Grupo*.\n\n` +
+    `Entre nos dois e clique em *Verificar Participação* novamente.`,
+
+  MSG_BEM_VINDO: (nome, numero, saldo) =>
+    `🎉 *BEM-VINDO(A) À ${CONFIG.LOJA_NOME}!*\n` +
+    `🙆. ${nome}\n` +
+    `👤 *NÚMERO:* ${numero}\n` +
+    `💰 *SALDO:* R$ ${(saldo / 100).toFixed(2).replace('.', ',')}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n\n` +
+    `🚀 *STREAMINGS COM PREÇO DE REVENDA!*\n\n` +
+    `Tenha acesso a contas de diversos serviços com preços especiais para uso próprio ou revenda. 💰\n\n` +
+    `⚠️ Reembolso somente em saldo no bot.`,
+
+  MSG_ERRO_GENERICO:
+    `⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.`,
 };
 
-// ========== ESTADO EM MEMÓRIA (substituir por DB) ==========
-// Mapeia JID do usuário -> { verificado: bool, nome: string, numero: string, saldo: number }
+// ============================================================================
+// ESTADO EM MEMÓRIA (substituir por DB em produção)
+// ============================================================================
+// Mapeia userJid -> { verificado, nome, numero, saldo, bonus, comissoes, cargo, indicador, telegramId, compras }
 const usuarios = new Map();
 
-// ========== FUNÇÕES AUXILIARES ==========
+// ============================================================================
+// FUNÇÕES AUXILIARES
+// ============================================================================
 
 /**
- * Verifica se o usuário está no canal e no grupo.
- * Usa os JIDs configurados. Em produção, você pode usar
- * sock.groupFetchAllParticipating() e sock.newsletterSubscribed() para validar.
+ * Obtém ou cria o registro de usuário.
+ */
+function obterUsuario(userJid, pushName = 'Usuário') {
+  const numero = userJid.split('@')[0];
+  if (!usuarios.has(userJid)) {
+    usuarios.set(userJid, {
+      verificado: false,
+      nome: pushName,
+      numero,
+      saldo: 0,        // em centavos
+      bonus: 0,        // em centavos
+      comissoes: 0,    // em centavos
+      cargo: 'Cliente',
+      indicador: null,
+      telegramId: null,
+      compras: [],
+    });
+  }
+  return usuarios.get(userJid);
+}
+
+/**
+ * Extrai o buttonId de qualquer tipo de resposta interativa.
+ * Suporta: quick_reply, buttons, list, nativeFlow.
+ */
+function extrairButtonId(msg) {
+  const m = msg.message;
+  if (!m) return null;
+
+  // 1. Resposta de botão simples (buttonsResponseMessage)
+  if (m.buttonsResponseMessage?.selectedButtonId) {
+    return m.buttonsResponseMessage.selectedButtonId;
+  }
+
+  // 2. Resposta de lista (listResponseMessage)
+  if (m.listResponseMessage?.singleSelectReply?.selectedRowId) {
+    return m.listResponseMessage.singleSelectReply.selectedRowId;
+  }
+
+  // 3. Resposta de template button (templateButtonReplyMessage)
+  if (m.templateButtonReplyMessage?.selectedId) {
+    return m.templateButtonReplyMessage.selectedId;
+  }
+
+  // 4. Resposta de nativeFlow (Baileys 7.x) — o id vem dentro de paramsJson
+  if (m.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const params = JSON.parse(m.nativeFlowResponseMessage.paramsJson);
+      return params.id || params.buttonId || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 5. interactiveResponseMessage (novo formato)
+  if (m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const params = JSON.parse(m.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson);
+      return params.id || params.buttonId || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extrai o texto da mensagem (conversa, extendedText, etc.).
+ */
+function extrairTexto(msg) {
+  const m = msg.message;
+  if (!m) return '';
+  return (
+    m.conversation ||
+    m.extendedTextMessage?.text ||
+    m.buttonsResponseMessage?.selectedDisplayText ||
+    m.listResponseMessage?.title ||
+    ''
+  );
+}
+
+/**
+ * Verifica se o usuário está no Canal e no Grupo.
  */
 async function verificarParticipacao(sock, userJid) {
   try {
-    // 1. Verificar grupo: busca todos os grupos participantes e checa se o userJid está na lista de membros
-    const grupos = await sock.groupFetchAllParticipating();
+    // --- Grupo ---
     let noGrupo = false;
-    for (const [grupoJid, metadata] of Object.entries(grupos)) {
-      if (grupoJid === CONFIG.GRUPO_JID) {
+    const grupos = await sock.groupFetchAllParticipating();
+    for (const [gJid, metadata] of Object.entries(grupos)) {
+      if (gJid === CONFIG.GRUPO_JID) {
         const membros = metadata.participants.map(p => jidNormalizedUser(p.id));
         noGrupo = membros.includes(jidNormalizedUser(userJid));
         break;
       }
     }
 
-    // 2. Verificar canal: o Baileys não expõe diretamente "sou membro de X canal" de forma síncrona.
-    //    Uma abordagem comum é usar sock.newsletterSubscribed() e verificar se o JID do canal está na lista.
+    // --- Canal ---
     let noCanal = false;
     try {
       const canais = await sock.newsletterSubscribed();
       noCanal = canais.some(c => c.id === CONFIG.CANAL_JID);
     } catch (e) {
-      // Fallback: se a API não estiver disponível, assume que está no canal (ou trate como false)
-      console.warn('Não foi possível verificar canal via newsletterSubscribed:', e.message);
+      console.warn('[CANAL] newsletterSubscribed falhou:', e.message);
       noCanal = false;
     }
 
     return { noCanal, noGrupo };
   } catch (error) {
-    console.error('Erro ao verificar participação:', error);
+    console.error('[VERIFICAR PARTICIPAÇÃO] Erro:', error);
     return { noCanal: false, noGrupo: false };
   }
 }
 
 /**
- * Envia a mensagem de ACESSO RESTRITO com botões.
+ * Envia a mensagem de ACESSO RESTRITO com os 3 botões.
  */
 async function enviarAcessoRestrito(sock, jid) {
-  const botoes = [
-    { type: 'cta_url', text: '📢 Entrar no Canal', url: CONFIG.CANAL_LINK },
-    { type: 'cta_url', text: '👥 Entrar no Grupo', url: CONFIG.GRUPO_LINK },
-    { type: 'quick_reply', text: '✅ Verificar Participação', id: 'verificar_participacao' },
-  ];
-
   await sock.sendMessage(jid, {
     interactive: {
       body: CONFIG.MSG_ACESSO_RESTRITO,
-      nativeFlow: { buttons: botoes },
+      nativeFlow: {
+        buttons: [
+          { type: 'cta_url', text: '📢 Entrar no Canal', url: CONFIG.CANAL_LINK },
+          { type: 'cta_url', text: '👥 Entrar no Grupo', url: CONFIG.GRUPO_LINK },
+          { type: 'quick_reply', text: '✅ Verificar Participação', id: 'verificar_participacao' },
+        ],
+      },
     },
   });
 }
 
 /**
- * Envia o menu principal (bem-vindo) com os botões padrão.
+ * Envia o MENU PRINCIPAL (bem-vindo) com os 6 botões.
  */
-async function enviarMenuPrincipal(sock, jid, nome, numero, saldo) {
-  const texto = CONFIG.MSG_BEM_VINDO(nome, numero, saldo);
-
-  const botoes = [
-    { type: 'quick_reply', text: '💸 Adicionar Saldo', id: 'menu_adicionar_saldo' },
-    { type: 'quick_reply', text: '📁 Assinaturas Premium', id: 'menu_assinaturas' },
-    { type: 'quick_reply', text: '📋 Minha Conta', id: 'menu_minha_conta' },
-    { type: 'quick_reply', text: '🤝 Área de Associados', id: 'menu_associados' },
-    { type: 'quick_reply', text: '🆘 Contato de Suporte', id: 'menu_suporte' },
-    { type: 'quick_reply', text: '📦 Aviso de Estoque', id: 'menu_aviso_estoque' },
-  ];
+async function enviarMenuPrincipal(sock, jid, usuario) {
+  const texto = CONFIG.MSG_BEM_VINDO(usuario.nome, usuario.numero, usuario.saldo);
 
   await sock.sendMessage(jid, {
     interactive: {
       body: texto,
-      nativeFlow: { buttons: botoes },
+      nativeFlow: {
+        buttons: [
+          { type: 'quick_reply', text: '💸 Adicionar Saldo', id: 'menu_adicionar_saldo' },
+          { type: 'quick_reply', text: '📁 Assinaturas Premium', id: 'menu_assinaturas' },
+          { type: 'quick_reply', text: '📋 Minha Conta', id: 'menu_minha_conta' },
+          { type: 'quick_reply', text: '🤝 Área de Associados', id: 'menu_associados' },
+          { type: 'quick_reply', text: '🆘 Contato de Suporte', id: 'menu_suporte' },
+          { type: 'quick_reply', text: '📦 Aviso de Estoque', id: 'menu_aviso_estoque' },
+        ],
+      },
     },
   });
 }
 
-// ========== HANDLER PRINCIPAL ==========
+// ============================================================================
+// ROTEADOR PRINCIPAL
+// ============================================================================
+
+/**
+ * Decide para qual fluxo encaminhar a mensagem com base no buttonId ou texto.
+ */
+async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuario) {
+  // ---------- Verificar Participação (fluxo 1) ----------
+  if (buttonId === 'verificar_participacao') {
+    const { noCanal, noGrupo } = await verificarParticipacao(sock, userJid);
+
+    if (noCanal && noGrupo) {
+      usuario.verificado = true;
+      flow6.participacaoEstado.set(userJid, { verificado: true, ultimaVerificacao: Date.now() });
+      await enviarMenuPrincipal(sock, jid, usuario);
+    } else {
+      await sock.sendMessage(jid, { text: CONFIG.MSG_NAO_INSCRITO });
+    }
+    return;
+  }
+
+  // ---------- Menu Principal (volta ao bem-vindo) ----------
+  if (buttonId === 'menu_principal') {
+    await enviarMenuPrincipal(sock, jid, usuario);
+    return;
+  }
+
+  // ---------- Fluxo 2: Adicionar Saldo / PIX ----------
+  if (
+    buttonId === 'menu_adicionar_saldo' ||
+    (buttonId && buttonId.startsWith('pix_')) ||
+    (buttonId === 'menu_pix')
+  ) {
+    await flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey);
+    return;
+  }
+
+  // Texto pendente do fluxo 2 (usuário digitou valor de recarga)
+  if (!buttonId && texto && flow2.estadosUsuario?.get?.(userJid)?.aguardandoValor) {
+    await flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, null, texto, msgKey);
+    return;
+  }
+
+  // ---------- Fluxo 3: Assinaturas Premium ----------
+  if (
+    buttonId === 'menu_assinaturas' ||
+    (buttonId && buttonId.startsWith('premium_'))
+  ) {
+    await flow3.processarFluxoPremium(sock, jid, userJid, buttonId, texto, usuario);
+    return;
+  }
+
+  // Texto pendente do fluxo 3 (usuário digitou código de 6 dígitos)
+  if (!buttonId && texto && flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo && /^\d{6}$/.test(texto.trim())) {
+    await flow3.processarFluxoPremium(sock, jid, userJid, null, texto, usuario);
+    return;
+  }
+
+  // ---------- Fluxo 4: Minha Conta / Compras / Bônus ----------
+  if (
+    buttonId === 'menu_minha_conta' ||
+    (buttonId && buttonId.startsWith('conta_'))
+  ) {
+    await flow4.processarFluxoConta(sock, jid, userJid, buttonId, texto, usuario);
+    return;
+  }
+
+  // Texto pendente do fluxo 4 (usuário digitou valor de bônus)
+  if (!buttonId && texto && flow4.estadosBonus?.get?.(userJid)?.aguardandoValorBonus) {
+    await flow4.processarFluxoConta(sock, jid, userJid, null, texto, usuario);
+    return;
+  }
+
+  // ---------- Fluxo 5: Associados / Suporte ----------
+  if (
+    buttonId === 'menu_associados' ||
+    buttonId === 'menu_suporte' ||
+    (buttonId && buttonId.startsWith('associados_'))
+  ) {
+    await flow5.processarFluxoAssociados(sock, jid, userJid, buttonId, texto, usuario);
+    return;
+  }
+
+  // ---------- Fluxo 6: Aviso de Estoque / Segurança ----------
+  if (
+    buttonId === 'menu_aviso_estoque' ||
+    (buttonId && buttonId.startsWith('aviso_'))
+  ) {
+    await flow6.processarFluxoSeguranca(sock, jid, userJid, buttonId, texto, usuario);
+    return;
+  }
+
+  // ---------- Fallback: se digitou texto sem estar em estado pendente ----------
+  if (!buttonId && texto) {
+    await enviarMenuPrincipal(sock, jid, usuario);
+    return;
+  }
+
+  // ---------- Botão desconhecido ----------
+  if (buttonId) {
+    await sock.sendMessage(jid, { text: '⚠️ Opção não reconhecida. Retornando ao menu...' });
+    await enviarMenuPrincipal(sock, jid, usuario);
+  }
+}
+
+// ============================================================================
+// HANDLER DE MENSAGENS
+// ============================================================================
+
+async function processarMensagem(sock, msg) {
+  try {
+    if (!msg.message || msg.key.fromMe) return;
+
+    const jid = msg.key.remoteJid;
+    if (!jid) return;
+    if (isJidGroup(jid) || isJidNewsletter(jid)) return; // Bot é 1:1
+
+    const userJid = jidNormalizedUser(jid);
+    const pushName = msg.pushName || 'Usuário';
+    const usuario = obterUsuario(userJid, pushName);
+    if (msg.pushName) usuario.nome = msg.pushName;
+
+    // ---- 1. RATE LIMIT (anti-spam) — antes de qualquer coisa ----
+    const { bloqueado, tempoRestante } = flow6.verificarRateLimit(userJid);
+    if (bloqueado) {
+      await flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
+      return;
+    }
+
+    // ---- 2. Verificar participação contínua (se estava verificado) ----
+    if (usuario.verificado) {
+      const estadoPart = flow6.participacaoEstado.get(userJid);
+      const agora = Date.now();
+      if (!estadoPart || agora - estadoPart.ultimaVerificacao > CONFIG.PARTICIPACAO_CHECK_MS) {
+        const { ok } = await flow6.verificarParticipacaoContinua(
+          sock,
+          userJid,
+          CONFIG.GRUPO_JID,
+          CONFIG.CANAL_JID
+        );
+        flow6.participacaoEstado.set(userJid, { verificado: ok, ultimaVerificacao: agora });
+        if (!ok) {
+          usuario.verificado = false;
+          await flow6.revogarAcesso(sock, jid, userJid);
+          return;
+        }
+      }
+    }
+
+    // ---- 3. Extrair buttonId e texto ----
+    const buttonId = extrairButtonId(msg);
+    const texto = extrairTexto(msg);
+
+    // ---- 4. Se não verificado, força verificação ----
+    if (!usuario.verificado) {
+      // Permite apenas clicar em "Verificar Participação"
+      if (buttonId === 'verificar_participacao') {
+        await rotearMensagem(sock, jid, userJid, buttonId, texto, msg.key, usuario);
+      } else {
+        await enviarAcessoRestrito(sock, jid);
+      }
+      return;
+    }
+
+    // ---- 5. Rotear para o fluxo correto ----
+    await rotearMensagem(sock, jid, userJid, buttonId, texto, msg.key, usuario);
+
+  } catch (error) {
+    console.error('[PROCESSAR MENSAGEM] Erro:', error);
+    try {
+      const jid = msg?.key?.remoteJid;
+      if (jid) {
+        await sock.sendMessage(jid, { text: CONFIG.MSG_ERRO_GENERICO });
+      }
+    } catch (e) { /* ignore */ }
+  }
+}
+
+// ============================================================================
+// INICIALIZAÇÃO DO BOT
+// ============================================================================
+
 async function iniciarBot() {
   const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+  const { version } = await fetchLatestBaileysVersion();
+
   const sock = makeWASocket({
+    version,
     auth: state,
-    printQRInTerminal: true, // Para pairing code via Telegram, veja o fluxo admin depois
+    printQRInTerminal: true, // Será trocado por pairing code no admin_flow
     logger: pino({ level: 'silent' }),
+    browser: ['Doguinha Store', 'Chrome', '1.0.0'],
+    markOnlineOnConnect: true,
+    syncFullHistory: false,
   });
 
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
+
     if (connection === 'close') {
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      console.log('Conexão fechada. Reconectando:', shouldReconnect);
-      if (shouldReconnect) iniciarBot();
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      console.log(`[CONEXÃO] Fechada. Código: ${statusCode}. Reconectar: ${shouldReconnect}`);
+      if (shouldReconnect) {
+        setTimeout(() => iniciarBot(), CONFIG.RECONNECT_DELAY_MS);
+      } else {
+        console.log('[CONEXÃO] Sessão encerrada (logout). Apague a pasta auth_info_baileys e reconecte.');
+      }
     } else if (connection === 'open') {
-      console.log('✅ Bot conectado!');
+      console.log(`✅ [CONEXÃO] Bot conectado como ${sock.user?.name || 'Bot'} (${sock.user?.id || '?'})`);
     }
   });
 
-  sock.ev.on('messages.upsert', async ({ messages }) => {
-    const msg = messages[0];
-    if (!msg.message || msg.key.fromMe) return;
-
-    const jid = msg.key.remoteJid;
-    if (!jid || isJidGroup(jid) || isJidNewsletter(jid)) return; // Ignora grupos/canais (o bot é 1:1)
-
-    const userJid = jidNormalizedUser(jid);
-    const texto = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
-    const nomeUsuario = msg.pushName || 'Usuário';
-    const numero = userJid.split('@')[0];
-
-    // 1. Verificar se é um clique em botão
-    const buttonId = msg.message.buttonsResponseMessage?.selectedButtonId
-      || msg.message.listResponseMessage?.singleSelectReply?.selectedRowId
-      || msg.message.nativeFlowResponseMessage?.paramsJson; // Para nativeFlow, o id vem no paramsJson (ajuste conforme necessário)
-
-    // Se for clique no botão "Verificar Participação"
-    if (buttonId === 'verificar_participacao') {
-      const { noCanal, noGrupo } = await verificarParticipacao(sock, userJid);
-
-      if (noCanal && noGrupo) {
-        // Usuário verificado: salva no estado (ou DB) e envia menu principal
-        usuarios.set(userJid, { verificado: true, nome: nomeUsuario, numero, saldo: 0 });
-        await enviarMenuPrincipal(sock, jid, nomeUsuario, numero, 0);
-      } else {
-        // Não está em ambos
-        await sock.sendMessage(jid, {
-          text: '⚠️ Você ainda não está inscrito no *Canal* e no *Grupo*. Entre nos dois e clique em *Verificar Participação* novamente.',
-        });
-      }
-      return;
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const msg of messages) {
+      await processarMensagem(sock, msg);
     }
+  });
 
-    // 2. Verificar se o usuário já está verificado
-    const usuario = usuarios.get(userJid);
-    if (!usuario || !usuario.verificado) {
-      // Se não verificado, envia a mensagem de acesso restrito
-      await enviarAcessoRestrito(sock, jid);
-      return;
-    }
+  return sock;
+}
 
-    // 3. Roteamento do menu principal (cliques nos botões)
-    if (buttonId) {
-      switch (buttonId) {
-        case 'menu_adicionar_saldo':
-          // Aqui entra o fluxo 2 (Adicionar Saldo / PIX)
-          await sock.sendMessage(jid, { text: '💸 *Menu de Adicionar Saldo* (fluxo 2 será implementado aqui)' });
-          break;
-        case 'menu_assinaturas':
-          // Fluxo 3 (Assinaturas Premium / Lista de Serviços)
-          await sock.sendMessage(jid, { text: '📁 *Assinaturas Premium* (fluxo 3 será implementado aqui)' });
-          break;
-        case 'menu_minha_conta':
-          // Fluxo 4 (Minha Conta)
-          await sock.sendMessage(jid, { text: '📋 *Minha Conta* (fluxo 4 será implementado aqui)' });
-          break;
-        case 'menu_associados':
-          // Fluxo 5 (Área de Associados)
-          await sock.sendMessage(jid, { text: '🤝 *Área de Associados* (fluxo 5 será implementado aqui)' });
-          break;
-        case 'menu_suporte':
-          // Fluxo 6 (Suporte)
-          await sock.sendMessage(jid, { text: '🆘 *Central de Atendimento* (fluxo 6 será implementado aqui)' });
-          break;
-        case 'menu_aviso_estoque':
-          await sock.sendMessage(jid, { text: '📦 *Aviso de Estoque* (fluxo 6 será implementado aqui)' });
-          break;
-        default:
-          await sock.sendMessage(jid, { text: 'Opção não reconhecida.' });
-      }
-      return;
-    }
-
-    // 4. Se o usuário digitar qualquer coisa (e já estiver verificado), reenvia o menu principal
-    await enviarMenuPrincipal(sock, jid, usuario.nome, usuario.numero, usuario.saldo);
+// ============================================================================
+// BOOT
+// ============================================================================
+if (require.main === module) {
+  iniciarBot().catch((err) => {
+    console.error('[BOOT] Erro fatal:', err);
+    process.exit(1);
   });
 }
 
-iniciarBot().catch(console.error);
+// ============================================================================
+// EXPORTS
+// ============================================================================
+module.exports = {
+  iniciarBot,
+  enviarMenuPrincipal,
+  enviarAcessoRestrito,
+  verificarParticipacao,
+  obterUsuario,
+  extrairButtonId,
+  extrairTexto,
+  CONFIG,
+  usuarios,
+};
