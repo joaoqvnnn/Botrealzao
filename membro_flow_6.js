@@ -266,3 +266,19 @@ async function processarFluxoSeguranca(sock, jid, userJid, buttonId, textoRecebi
 carregarAvisosEstoque();
 
 module.exports = {
+  processarFluxoSeguranca,
+  processarVotoEnquete,
+  verificarRateLimit,
+  enviarBloqueioTemporario,
+  verificarParticipacaoContinua,
+  revogarAcesso,
+  enviarAvisoEstoque,
+  salvarAvisos,
+  carregarAvisosEstoque,
+  salvarAvisosEstoque,
+  SEGURANCA_CONFIG,
+  rateLimitEstado,
+  avisosEstoqueEstado,
+  participacaoEstado,
+  enquetesEstoque,
+};
