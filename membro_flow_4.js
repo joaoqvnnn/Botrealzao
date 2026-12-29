@@ -7,18 +7,23 @@ const CONTA_CONFIG = {
   MSG_MINHA_CONTA: (dados) =>
     `📋 *SUA CONTA*\n━━━━━━━━━━━━━━\n👤 Nome: ${dados.nome}\n🆔 Telegram ID: ${dados.telegramId || '-'}\n📱 Número: ${dados.numero}\n\n📢 Indicador: ${dados.indicador || '-'}\n🏷 Cargo: ${dados.cargo || 'Cliente'}\n💰 Saldo: R$ ${(dados.saldo / 100).toFixed(2).replace('.', ',')}\n💎 Bônus: R$ ${(dados.bonus / 100).toFixed(2).replace('.', ',')}`,
   MSG_HISTORICO_CAPTION: `🛍️ *Histórico de Compras*\n\nSegue em anexo o PDF com todas as suas compras e credenciais.`,
-  MSG_HISTORICO_BOTOES: `🛍️ *Histórico de Compras*\n\nO que deseja fazer agora?`,
+  MSG_HISTORICO_VAZIO_CAPTION: `🛍️ *Histórico de Compras*\n\nVocê ainda não realizou nenhuma compra.`,
   MSG_RESGATAR_BONUS_SEM_SALDO: `⚠️ *SALDO INSUFICIENTE!*\n💎 Seu bônus atual: R$ 0,00`,
-  MSG_RESGATAR_BONUS_PERGUNTA: (bonus) => `💎 *RESGATAR BÔNUS*\n\n⏳ Você possui R$ ${(bonus / 100).toFixed(2).replace('.', ',')} em bônus.\n\nInforme a quantidade que deseja converter em saldo.\n\nVocê tem ${CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS} segundos para responder.`,
+  MSG_RESGATAR_BONUS_PERGUNTA: (bonus) =>
+    `💎 *RESGATAR BÔNUS*\n\n⏳ Você possui R$ ${(bonus / 100).toFixed(2).replace('.', ',')} em bônus.\n\nInforme a quantidade que deseja converter em saldo.\n\nVocê tem ${CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS} segundos para responder.`,
   MSG_BONUS_CANCELADO: `❌ *Operação cancelada com sucesso.*\n\nNada foi creditado ao seu saldo.`,
   MSG_BONUS_EXPIRADO: `⏰ *Bônus expirado.*\n\nTente gerar novamente.`,
-  MSG_BONUS_VALOR_INVALIDO: (bonus) => `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ 0,01 e R$ ${(bonus / 100).toFixed(2).replace('.', ',')}.`,
-  MSG_BONUS_CONVERTIDO: (convertido, saldoAnterior, saldoAtual) => `🎉 *BÔNUS CONVERTIDO COM SUCESSO!*\n\n💰 Valor convertido: R$ ${(convertido / 100).toFixed(2).replace('.', ',')}\n👛 Saldo anterior: R$ ${(saldoAnterior / 100).toFixed(2).replace('.', ',')}\n💳 Saldo atual: R$ ${(saldoAtual / 100).toFixed(2).replace('.', ',')}\n\n✅ O valor já está disponível para utilização!`,
+  MSG_BONUS_VALOR_INVALIDO: (bonus) =>
+    `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ 0,01 e R$ ${(bonus / 100).toFixed(2).replace('.', ',')}.`,
+  MSG_BONUS_CONVERTIDO: (convertido, saldoAnterior, saldoAtual) =>
+    `🎉 *BÔNUS CONVERTIDO COM SUCESSO!*\n\n💰 Valor convertido: R$ ${(convertido / 100).toFixed(2).replace('.', ',')}\n👛 Saldo anterior: R$ ${(saldoAnterior / 100).toFixed(2).replace('.', ',')}\n💳 Saldo atual: R$ ${(saldoAtual / 100).toFixed(2).replace('.', ',')}\n\n✅ O valor já está disponível para utilização!`,
 };
 
 const estadosBonus = new Map();
 
-function btnReply(text, id) { return { type: 'quick_reply', id, text }; }
+function btnReply(text, id) {
+  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+}
 
 function obterDadosConta(usuario) {
   return {
@@ -32,7 +37,6 @@ function obterDadosConta(usuario) {
   };
 }
 
-// Gera PDF real em memória (mesmo sem compras)
 function gerarPdfBuffer(usuario) {
   return new Promise((resolve, reject) => {
     try {
@@ -87,55 +91,31 @@ function gerarPdfBuffer(usuario) {
 
 async function enviarMinhaConta(sock, jid, usuario) {
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONTA_CONFIG.MSG_MINHA_CONTA(obterDadosConta(usuario)),
-      nativeFlow: {
-        buttons: [
-          btnReply('🛍️ Minhas Compras', 'conta_minhas_compras'),
-          btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
-          btnReply('🏠 Menu Principal', 'menu_principal'),
-        ],
-      },
-    },
+    text: CONTA_CONFIG.MSG_MINHA_CONTA(obterDadosConta(usuario)),
+    footer: CONTA_CONFIG.LOJA_NOME,
+    buttons: [
+      btnReply('🛍️ Minhas Compras', 'conta_minhas_compras'),
+      btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
+      btnReply('🏠 Menu Principal', 'menu_principal'),
+    ],
   });
 }
 
-// Histórico: SEMPRE envia o PDF primeiro, depois a mensagem com botões
+// Apenas o PDF com a legenda (sem mensagem extra de botões)
 async function enviarMinhasCompras(sock, jid, usuario) {
   try {
     const pdfBuffer = await gerarPdfBuffer(usuario);
     const temCompras = Array.isArray(usuario.compras) && usuario.compras.length > 0;
 
-    // 1º: PDF (com legenda)
     await sock.sendMessage(jid, {
       document: pdfBuffer,
       mimetype: 'application/pdf',
       fileName: `compras_${usuario.numero || '000'}.pdf`,
-      caption: temCompras
-        ? CONTA_CONFIG.MSG_HISTORICO_CAPTION
-        : `🛍️ *Histórico de Compras*\n\nVocê ainda não realizou nenhuma compra.`,
-    });
-
-    // 2º: Mensagem separada com os botões
-    await sock.sendMessage(jid, {
-      interactive: {
-        body: CONTA_CONFIG.MSG_HISTORICO_BOTOES,
-        nativeFlow: {
-          buttons: [
-            btnReply('📁 Assinaturas Premium', 'menu_assinaturas'),
-            btnReply('🏠 Menu Principal', 'menu_principal'),
-          ],
-        },
-      },
+      caption: temCompras ? CONTA_CONFIG.MSG_HISTORICO_CAPTION : CONTA_CONFIG.MSG_HISTORICO_VAZIO_CAPTION,
     });
   } catch (e) {
     console.error('[FLOW4] Erro PDF:', e);
-    await sock.sendMessage(jid, {
-      interactive: {
-        body: '⚠️ Erro ao gerar o PDF do histórico. Tente novamente.',
-        nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal')] },
-      },
-    });
+    await sock.sendMessage(jid, { text: '⚠️ Erro ao gerar o PDF do histórico. Tente novamente.' });
   }
 }
 
@@ -143,10 +123,12 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
   const bonus = usuario.bonus || 0;
   if (bonus <= 0) {
     return sock.sendMessage(jid, {
-      interactive: {
-        body: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
-        nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal'), btnReply('📋 Minha Conta', 'menu_minha_conta')] },
-      },
+      text: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
+      footer: CONTA_CONFIG.LOJA_NOME,
+      buttons: [
+        btnReply('🏠 Menu Principal', 'menu_principal'),
+        btnReply('📋 Minha Conta', 'menu_minha_conta'),
+      ],
     });
   }
   const estado = estadosBonus.get(userJid) || {};
@@ -160,19 +142,20 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
       atual.timer = null;
       estadosBonus.set(userJid, atual);
       await sock.sendMessage(jid, {
-        interactive: {
-          body: CONTA_CONFIG.MSG_BONUS_EXPIRADO,
-          nativeFlow: { buttons: [btnReply('🔄 Tentar Novamente', 'conta_resgatar_bonus'), btnReply('🏠 Menu Principal', 'menu_principal')] },
-        },
+        text: CONTA_CONFIG.MSG_BONUS_EXPIRADO,
+        footer: CONTA_CONFIG.LOJA_NOME,
+        buttons: [
+          btnReply('🔄 Tentar Novamente', 'conta_resgatar_bonus'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
       });
     }
   }, CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS * 1000);
   estadosBonus.set(userJid, estado);
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
-      nativeFlow: { buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')] },
-    },
+    text: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
+    footer: CONTA_CONFIG.LOJA_NOME,
+    buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')],
   });
 }
 
@@ -192,10 +175,12 @@ async function processarValorBonus(sock, jid, userJid, textoRecebido, usuario) {
   usuario.saldo = saldoAnterior + valor;
   usuario.bonus = estado.bonusDisponivel - valor;
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
-      nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal'), btnReply('📋 Minha Conta', 'menu_minha_conta')] },
-    },
+    text: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
+    footer: CONTA_CONFIG.LOJA_NOME,
+    buttons: [
+      btnReply('🏠 Menu Principal', 'menu_principal'),
+      btnReply('📋 Minha Conta', 'menu_minha_conta'),
+    ],
   });
 }
 
@@ -208,10 +193,12 @@ async function cancelarResgateBonus(sock, jid, userJid) {
     estadosBonus.set(userJid, estado);
   }
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONTA_CONFIG.MSG_BONUS_CANCELADO,
-      nativeFlow: { buttons: [btnReply('📋 Minha Conta', 'menu_minha_conta'), btnReply('🏠 Menu Principal', 'menu_principal')] },
-    },
+    text: CONTA_CONFIG.MSG_BONUS_CANCELADO,
+    footer: CONTA_CONFIG.LOJA_NOME,
+    buttons: [
+      btnReply('📋 Minha Conta', 'menu_minha_conta'),
+      btnReply('🏠 Menu Principal', 'menu_principal'),
+    ],
   });
 }
 
