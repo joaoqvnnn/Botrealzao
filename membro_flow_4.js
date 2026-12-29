@@ -1,9 +1,6 @@
 // membro_flow_4.js
-// ============================================================================
-// FLUXO 4: Minha Conta, Histórico de Compras (PDF real) e Resgate de Bônus
-// ============================================================================
+// FLUXO 4: Minha Conta, Histórico de Compras (PDF + Botões) e Resgate de Bônus
 
-const { delay } = require('@whiskeysockets/baileys');
 const PDFDocument = require('pdfkit');
 
 const CONTA_CONFIG = {
@@ -21,8 +18,7 @@ const CONTA_CONFIG = {
     `💎 Bônus: R$ ${(dados.bonus / 100).toFixed(2).replace('.', ',')}`,
 
   MSG_HISTORICO_CAPTION:
-    `🛍️ *Histórico de Compras*\n\n` +
-    `Segue em anexo o PDF com todas as suas compras e credenciais.`,
+    `🛍️ *Histórico de Compras*\n\nSegue em anexo o PDF com todas as suas compras e credenciais.`,
 
   MSG_HISTORICO_BOTOES:
     `🛍️ *Histórico de Compras*\n\nO que deseja fazer agora?`,
@@ -48,6 +44,11 @@ const CONTA_CONFIG = {
 
 const estadosBonus = new Map();
 
+function btnReply(text, id) {
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
+}
+
 function obterDadosConta(usuario) {
   return {
     nome: usuario.nome || 'Usuário',
@@ -60,9 +61,6 @@ function obterDadosConta(usuario) {
   };
 }
 
-/**
- * Gera PDF real em memória usando pdfkit.
- */
 function gerarPdfBuffer(usuario) {
   return new Promise((resolve, reject) => {
     try {
@@ -84,7 +82,7 @@ function gerarPdfBuffer(usuario) {
       doc.text(`ID / Número: ${usuario.numero || '-'}`);
       doc.text(`Nome: ${usuario.nome || '-'}`);
       doc.text(`Telefone: ${usuario.numero || '-'}`);
-      doc.text(`Data/Hora da solicitação: ${dataHora} (Horário de Brasília)`);
+      doc.text(`Data/Hora: ${dataHora} (Horário de Brasília)`);
       doc.moveDown(1);
 
       doc.fontSize(13).text('Compras realizadas', { underline: true });
@@ -102,7 +100,7 @@ function gerarPdfBuffer(usuario) {
             ? new Date(c.expiraEm).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
             : '-';
 
-          doc.fontSize(11).text(`${idx + 1}. ${c.produto || 'Produto'}`, { continued: false });
+          doc.fontSize(11).text(`${idx + 1}. ${c.produto || 'Produto'}`);
           doc.fontSize(10);
           doc.text(`   Valor: R$ ${((c.valor || 0) / 100).toFixed(2).replace('.', ',')}`);
           doc.text(`   Solicitado em: ${dataCompra}`);
@@ -131,9 +129,9 @@ async function enviarMinhaConta(sock, jid, usuario) {
       body: texto,
       nativeFlow: {
         buttons: [
-          { type: 'quick_reply', text: '🛍️ Minhas Compras', id: 'conta_minhas_compras' },
-          { type: 'quick_reply', text: '💎 Resgatar Bônus', id: 'conta_resgatar_bonus' },
-          { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
+          btnReply('🛍️ Minhas Compras', 'conta_minhas_compras'),
+          btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
         ],
       },
     },
@@ -149,8 +147,8 @@ async function enviarMinhasCompras(sock, jid, usuario) {
         body: CONTA_CONFIG.MSG_HISTORICO_VAZIO,
         nativeFlow: {
           buttons: [
-            { type: 'quick_reply', text: '📁 Assinaturas Premium', id: 'menu_assinaturas' },
-            { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
+            btnReply('📁 Assinaturas Premium', 'menu_assinaturas'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
           ],
         },
       },
@@ -168,14 +166,13 @@ async function enviarMinhasCompras(sock, jid, usuario) {
       caption: CONTA_CONFIG.MSG_HISTORICO_CAPTION,
     });
 
-    // Mensagem logo abaixo com os botões pedidos
     await sock.sendMessage(jid, {
       interactive: {
         body: CONTA_CONFIG.MSG_HISTORICO_BOTOES,
         nativeFlow: {
           buttons: [
-            { type: 'quick_reply', text: '📁 Assinaturas Premium', id: 'menu_assinaturas' },
-            { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
+            btnReply('📁 Assinaturas Premium', 'menu_assinaturas'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
           ],
         },
       },
@@ -186,9 +183,7 @@ async function enviarMinhasCompras(sock, jid, usuario) {
       interactive: {
         body: '⚠️ Erro ao gerar o PDF do histórico. Tente novamente.',
         nativeFlow: {
-          buttons: [
-            { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
-          ],
+          buttons: [btnReply('🏠 Menu Principal', 'menu_principal')],
         },
       },
     });
@@ -204,8 +199,8 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
         body: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
         nativeFlow: {
           buttons: [
-            { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
-            { type: 'quick_reply', text: '📋 Minha Conta', id: 'menu_minha_conta' },
+            btnReply('🏠 Menu Principal', 'menu_principal'),
+            btnReply('📋 Minha Conta', 'menu_minha_conta'),
           ],
         },
       },
@@ -230,8 +225,8 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
           body: CONTA_CONFIG.MSG_BONUS_EXPIRADO,
           nativeFlow: {
             buttons: [
-              { type: 'quick_reply', text: '🔄 Tentar Novamente', id: 'conta_resgatar_bonus' },
-              { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
+              btnReply('🔄 Tentar Novamente', 'conta_resgatar_bonus'),
+              btnReply('🏠 Menu Principal', 'menu_principal'),
             ],
           },
         },
@@ -245,9 +240,7 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
     interactive: {
       body: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
       nativeFlow: {
-        buttons: [
-          { type: 'quick_reply', text: '❌ Cancelar', id: 'conta_cancelar_bonus' },
-        ],
+        buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')],
       },
     },
   });
@@ -281,8 +274,8 @@ async function processarValorBonus(sock, jid, userJid, textoRecebido, usuario) {
       body: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
       nativeFlow: {
         buttons: [
-          { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
-          { type: 'quick_reply', text: '📋 Minha Conta', id: 'menu_minha_conta' },
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+          btnReply('📋 Minha Conta', 'menu_minha_conta'),
         ],
       },
     },
@@ -303,8 +296,8 @@ async function cancelarResgateBonus(sock, jid, userJid) {
       body: CONTA_CONFIG.MSG_BONUS_CANCELADO,
       nativeFlow: {
         buttons: [
-          { type: 'quick_reply', text: '📋 Minha Conta', id: 'menu_minha_conta' },
-          { type: 'quick_reply', text: '🏠 Menu Principal', id: 'menu_principal' },
+          btnReply('📋 Minha Conta', 'menu_minha_conta'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
         ],
       },
     },
@@ -312,19 +305,26 @@ async function cancelarResgateBonus(sock, jid, userJid) {
 }
 
 async function processarFluxoConta(sock, jid, userJid, buttonId, textoRecebido, usuario) {
-  if (buttonId === 'menu_minha_conta') return enviarMinhaConta(sock, jid, usuario);
-  if (buttonId === 'conta_minhas_compras') return enviarMinhasCompras(sock, jid, usuario);
-  if (buttonId === 'conta_resgatar_bonus') return iniciarResgateBonus(sock, jid, userJid, usuario);
-  if (buttonId === 'conta_cancelar_bonus') return cancelarResgateBonus(sock, jid, userJid);
+  try {
+    if (buttonId === 'menu_minha_conta') return enviarMinhaConta(sock, jid, usuario);
+    if (buttonId === 'conta_minhas_compras') return enviarMinhasCompras(sock, jid, usuario);
+    if (buttonId === 'conta_resgatar_bonus') return iniciarResgateBonus(sock, jid, userJid, usuario);
+    if (buttonId === 'conta_cancelar_bonus') return cancelarResgateBonus(sock, jid, userJid);
 
-  const estado = estadosBonus.get(userJid);
-  if (estado && estado.aguardandoValorBonus && textoRecebido) {
-    return processarValorBonus(sock, jid, userJid, textoRecebido, usuario);
-  }
+    const estado = estadosBonus.get(userJid);
+    if (estado && estado.aguardandoValorBonus && textoRecebido) {
+      return processarValorBonus(sock, jid, userJid, textoRecebido, usuario);
+    }
 
-  if (buttonId === 'menu_principal') {
-    await sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
-    return;
+    if (buttonId === 'menu_principal') {
+      await sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
+      return;
+    }
+  } catch (error) {
+    console.error('[FLOW4] Erro:', error);
+    try {
+      await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' });
+    } catch (_) {}
   }
 }
 
