@@ -8,21 +8,28 @@ const AVISOS_FILE = path.join(AUTH_FOLDER, 'avisos_estoque.json');
 
 const SEGURANCA_CONFIG = {
   LOJA_NOME: 'DOGUINHA STORE',
+  FLOW_AVISO_ID: process.env.FLOW_AVISO_ID || '',
+  FLOW_BANNER_URL: process.env.FLOW_BANNER_URL || 'https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?w=1200&q=80',
+
   RATE_LIMIT_MAX_MENSAGENS: 8,
   RATE_LIMIT_JANELA_SEGUNDOS: 10,
   RATE_LIMIT_BLOQUEIO_SEGUNDOS: 497,
+
   PRODUTOS_AVISO: [
-    { id: 'netflix', nome: '🎬 Netflix Premium', preco: 1500, estoque: 10 },
-    { id: 'spotify', nome: '🟢 Spotify Premium', preco: 1200, estoque: 5 },
-    { id: 'disney', nome: '🏰 Disney+', preco: 900, estoque: 8 },
-    { id: 'hbo', nome: '🟣 HBO Max', preco: 1100, estoque: 3 },
-    { id: 'prime', nome: '🔵 Prime Video', preco: 800, estoque: 15 },
-    { id: 'youtube', nome: '🔴 YouTube Premium', preco: 1000, estoque: 6 },
+    { id: 'netflix', nome: 'Netflix Premium', preco: 1500, estoque: 10 },
+    { id: 'spotify', nome: 'Spotify Premium', preco: 1200, estoque: 5 },
+    { id: 'disney', nome: 'Disney+', preco: 900, estoque: 8 },
+    { id: 'hbo', nome: 'HBO Max', preco: 1100, estoque: 3 },
+    { id: 'prime', nome: 'Prime Video', preco: 800, estoque: 15 },
+    { id: 'youtube', nome: 'YouTube Premium', preco: 1000, estoque: 6 },
   ],
-  MSG_BLOQUEIO_TEMPORARIO: (tempoFormatado) =>
-    `🚫 *ACESSO TEMPORARIAMENTE BLOQUEADO*\n\nIdentificamos um excesso de solicitações na sua conta.\nPor segurança, seu acesso foi temporariamente limitado.\n\n⏳ Tente novamente em: *${tempoFormatado}*\n\nO acesso será liberado automaticamente.`,
+
+  MSG_BLOQUEIO_TEMPORARIO: (t) =>
+    `🚫 *ACESSO TEMPORARIAMENTE BLOQUEADO*\n\nIdentificamos um excesso de solicitações na sua conta.\nPor segurança, seu acesso foi temporariamente limitado.\n\n⏳ Tente novamente em: *${t}*\n\nO acesso será liberado automaticamente.`,
+
   MSG_BLOQUEIO_SAIDA:
     `🚫 *ACESSO REVOGADO*\n\nDetectamos que você saiu do nosso *Canal* ou *Grupo*.\n\nPara continuar usando nossos serviços, é obrigatório permanecer inscrito em ambos.\n\nEntre novamente no Canal e no Grupo e clique em *Verificar Participação*.`,
+
   MSG_AVISO_SALVO: (ativos, acao) =>
     `✅ *Preferências salvas!*\n\nAção: *${acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*\n\n` +
     (ativos.length > 0 ? `Produtos monitorados:\n${ativos.map(p => `📦 ${p.nome}`).join('\n')}` : `Nenhum produto selecionado para aviso.`),
@@ -31,11 +38,6 @@ const SEGURANCA_CONFIG = {
 const rateLimitEstado = new Map();
 const avisosEstoqueEstado = new Map();
 const participacaoEstado = new Map();
-const enquetesEstoque = new Map();
-
-function formatarLabelProduto(p) {
-  return `${p.nome} • Est: ${p.estoque}`;
-}
 
 function formatarTempo(segundos) {
   const min = Math.floor(segundos / 60);
@@ -43,17 +45,17 @@ function formatarTempo(segundos) {
   return `${min}m ${seg.toString().padStart(2, '0')}s`;
 }
 
+// Formato que funciona no iOS
 function btnReply(text, id) {
-  return { type: 'quick_reply', text, id };
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
 
 function carregarAvisosEstoque() {
   try {
     if (fs.existsSync(AVISOS_FILE)) {
       const data = JSON.parse(fs.readFileSync(AVISOS_FILE, 'utf8'));
-      for (const [k, v] of Object.entries(data || {})) {
-        avisosEstoqueEstado.set(k, v);
-      }
+      for (const [k, v] of Object.entries(data || {})) avisosEstoqueEstado.set(k, v);
     }
   } catch (_) {}
 }
@@ -71,7 +73,6 @@ function salvarAvisosEstoque() {
 function verificarRateLimit(userJid) {
   const agora = Date.now();
   const estado = rateLimitEstado.get(userJid) || { mensagens: [], bloqueadoAte: null };
-
   if (estado.bloqueadoAte && agora < estado.bloqueadoAte) {
     return { bloqueado: true, tempoRestante: Math.ceil((estado.bloqueadoAte - agora) / 1000) };
   }
@@ -79,18 +80,15 @@ function verificarRateLimit(userJid) {
     estado.bloqueadoAte = null;
     estado.mensagens = [];
   }
-
   estado.mensagens.push(agora);
   const janelaMs = SEGURANCA_CONFIG.RATE_LIMIT_JANELA_SEGUNDOS * 1000;
   estado.mensagens = estado.mensagens.filter(t => agora - t < janelaMs);
-
   if (estado.mensagens.length > SEGURANCA_CONFIG.RATE_LIMIT_MAX_MENSAGENS) {
     estado.bloqueadoAte = agora + SEGURANCA_CONFIG.RATE_LIMIT_BLOQUEIO_SEGUNDOS * 1000;
     estado.mensagens = [];
     rateLimitEstado.set(userJid, estado);
     return { bloqueado: true, tempoRestante: SEGURANCA_CONFIG.RATE_LIMIT_BLOQUEIO_SEGUNDOS };
   }
-
   rateLimitEstado.set(userJid, estado);
   return { bloqueado: false, tempoRestante: null };
 }
@@ -111,7 +109,7 @@ async function verificarParticipacaoContinua(sock, userJid, grupoJid) {
       }
     }
     return { noGrupo, noCanal: true, ok: noGrupo };
-  } catch (e) {
+  } catch (_) {
     return { noGrupo: false, noCanal: false, ok: false };
   }
 }
@@ -121,102 +119,150 @@ async function revogarAcesso(sock, jid, userJid) {
   await sock.sendMessage(jid, { text: SEGURANCA_CONFIG.MSG_BLOQUEIO_SAIDA });
 }
 
-// Enquete com múltipla seleção (pode marcar vários produtos) + persistência real
-async function enviarAvisoEstoque(sock, jid, userJid) {
+// ============================================================================
+// CENTRAL DE AVISOS — WHATSAPP FLOW (igual imagem Bellamy Store)
+// ============================================================================
+
+async function enviarAvisoEstoqueFlow(sock, jid, userJid) {
   const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  const values = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(formatarLabelProduto);
 
-  const pollMsg = await sock.sendMessage(jid, {
-    poll: {
-      name: `📦 Central de Avisos — Marque os produtos (pode marcar vários)`,
-      values,
-      selectableCount: values.length,
+  const produtosPayload = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => ({
+    id: p.id,
+    title: p.nome,
+    description: `${p.estoque > 0 ? 'Em estoque' : 'Sem estoque'} • R$ ${(p.preco / 100).toFixed(2).replace('.', ',')}`,
+    selected: estado.produtosAtivos.includes(p.id),
+  }));
+
+  const flowParams = {
+    flow_message_version: '3',
+    flow_token: `aviso_${userJid}_${Date.now()}`,
+    flow_id: SEGURANCA_CONFIG.FLOW_AVISO_ID,
+    flow_cta: 'Central de Avisos',
+    flow_action: 'navigate',
+    flow_action_payload: {
+      screen: 'CENTRAL_AVISOS',
+      data: {
+        banner_url: SEGURANCA_CONFIG.FLOW_BANNER_URL,
+        loja_nome: SEGURANCA_CONFIG.LOJA_NOME,
+        produtos: produtosPayload,
+      },
     },
-  });
-
-  if (pollMsg?.key?.id) {
-    enquetesEstoque.set(pollMsg.key.id, { userJid, criadoEm: Date.now() });
-  }
-
-  const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
+  };
 
   await sock.sendMessage(jid, {
-    interactive: {
-      body:
-        `📦 *CENTRAL DE AVISOS*\n\n` +
-        `Marque *um ou mais produtos* na enquete acima e toque em *Votar/Enviar*.\n\n` +
-        `Ativos atualmente (${ativos.length}):\n` +
-        (ativos.length > 0 ? ativos.map(p => `✅ ${p.nome}`).join('\n') : '_Nenhum_') +
-        `\n\nAção atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*`,
-      footer: SEGURANCA_CONFIG.LOJA_NOME,
-      nativeFlow: {
+    interactiveMessage: {
+      header: {
+        title: 'Central de Avisos',
+        subtitle: 'Flow · Central de Avisos',
+        hasMediaAttachment: false,
+      },
+      body: { text: `${SEGURANCA_CONFIG.LOJA_NOME}\nGerencie suas notificações de estoque` },
+      footer: { text: SEGURANCA_CONFIG.LOJA_NOME },
+      nativeFlowMessage: {
         buttons: [
-          btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
-          btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
-          btnReply('🏠 Menu Principal', 'menu_principal'),
+          {
+            name: 'flow',
+            buttonParamsJson: JSON.stringify(flowParams),
+          },
         ],
+        messageVersion: '1',
       },
     },
   });
 }
 
-async function processarVotoEnquete(sock, msg, userJid) {
-  try {
-    const pollMsg = msg.message?.pollUpdateMessage;
-    if (!pollMsg) return false;
-    const pollId = pollMsg.pollCreationMessageKey?.id;
-    if (!pollId) return false;
-
-    const registro = enquetesEstoque.get(pollId);
-    if (!registro) return false;
-
-    let nomesSelecionados = [];
-    try {
-      const decrypted = await sock.decryptPollVote(msg);
-      const opts = decrypted?.selectedOptions || [];
-      nomesSelecionados = opts.map(o => (typeof o === 'string' ? o : o?.name)).filter(Boolean);
-    } catch (e) {
-      console.warn('[FLOW6] decryptPollVote falhou:', e.message);
-      return true;
-    }
-
-    const idsSelecionados = [];
-    for (const p of SEGURANCA_CONFIG.PRODUTOS_AVISO) {
-      const label = formatarLabelProduto(p);
-      if (nomesSelecionados.some(n => n === label || n.includes(p.nome) || n.includes(p.id))) {
-        idsSelecionados.push(p.id);
-      }
-    }
-
-    const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-    estado.produtosAtivos = idsSelecionados;
-    avisosEstoqueEstado.set(userJid, estado);
-    salvarAvisosEstoque();
-
-    const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
-    const jid = msg.key.remoteJid;
-
+async function enviarAvisoEstoque(sock, jid, userJid) {
+  if (!SEGURANCA_CONFIG.FLOW_AVISO_ID || SEGURANCA_CONFIG.FLOW_AVISO_ID.length < 5) {
     await sock.sendMessage(jid, {
       interactive: {
         body:
-          `✅ *Produtos marcados (${ativos.length}):*\n\n` +
-          (ativos.length > 0 ? ativos.map(p => `📦 ${p.nome}`).join('\n') : '_Nenhum produto marcado_') +
-          `\n\nEscolha a ação para os produtos marcados:`,
+          `📦 *CENTRAL DE AVISOS*\n\n` +
+          `⚠️ O administrador ainda não configurou o Flow da Central de Avisos.\n\n` +
+          `No Telegram, envie:\n\`/setflowaviso SEU_FLOW_ID\``,
         footer: SEGURANCA_CONFIG.LOJA_NOME,
         nativeFlow: {
           buttons: [
-            btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
-            btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
+            btnReply('🔄 Tentar Novamente', 'menu_aviso_estoque'),
             btnReply('🏠 Menu Principal', 'menu_principal'),
           ],
         },
       },
     });
+    return;
+  }
 
-    return true;
+  try {
+    await enviarAvisoEstoqueFlow(sock, jid, userJid);
   } catch (e) {
-    console.error('[FLOW6] Erro voto enquete:', e);
-    return false;
+    console.error('[FLOW6] Erro ao enviar Flow:', e);
+    await sock.sendMessage(jid, {
+      interactive: {
+        body: `⚠️ Não foi possível abrir a Central de Avisos agora. Tente novamente.`,
+        footer: SEGURANCA_CONFIG.LOJA_NOME,
+        nativeFlow: {
+          buttons: [
+            btnReply('🔄 Tentar Novamente', 'menu_aviso_estoque'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
+          ],
+        },
+      },
+    });
+  }
+}
+
+// Processa a resposta do WhatsApp Flow
+async function processarRespostaFlowAviso(sock, jid, userJid, flowPayload) {
+  try {
+    let payload = flowPayload;
+    if (typeof payload === 'string') {
+      try { payload = JSON.parse(payload); } catch (_) {}
+    }
+    if (payload?.response_json) {
+      try {
+        payload = typeof payload.response_json === 'string'
+          ? JSON.parse(payload.response_json)
+          : payload.response_json;
+      } catch (_) {}
+    }
+
+    const produtosSel = Array.isArray(payload?.produtos)
+      ? payload.produtos
+      : Array.isArray(payload?.produtos_selecionados)
+      ? payload.produtos_selecionados
+      : [];
+
+    const acao = String(payload?.acao || payload?.acao_avisos || 'ativar').toLowerCase();
+    const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
+
+    if (acao === 'desativar') {
+      estado.produtosAtivos = estado.produtosAtivos.filter(id => !produtosSel.includes(id));
+      estado.acao = 'desativar';
+    } else {
+      const set = new Set(estado.produtosAtivos);
+      for (const id of produtosSel) set.add(id);
+      estado.produtosAtivos = Array.from(set);
+      estado.acao = 'ativar';
+    }
+
+    avisosEstoqueEstado.set(userJid, estado);
+    salvarAvisosEstoque();
+
+    const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
+
+    await sock.sendMessage(jid, {
+      interactive: {
+        body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao),
+        footer: SEGURANCA_CONFIG.LOJA_NOME,
+        nativeFlow: {
+          buttons: [
+            btnReply('📦 Editar Avisos', 'menu_aviso_estoque'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
+          ],
+        },
+      },
+    });
+  } catch (e) {
+    console.error('[FLOW6] Erro resposta Flow:', e);
   }
 }
 
@@ -238,33 +284,13 @@ async function salvarAvisos(sock, jid, userJid) {
   });
 }
 
-async function processarFluxoSeguranca(sock, jid, userJid, buttonId, textoRecebido, usuario) {
+async function processarFluxoSeguranca(sock, jid, userJid, buttonId) {
   try {
     if (buttonId === 'menu_aviso_estoque') return enviarAvisoEstoque(sock, jid, userJid);
-
-    if (buttonId === 'aviso_acao_ativar' || buttonId === 'aviso_ativar_todos') {
-      const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [] };
-      if (buttonId === 'aviso_ativar_todos') {
-        estado.produtosAtivos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => p.id);
-      }
-      estado.acao = 'ativar';
-      avisosEstoqueEstado.set(userJid, estado);
-      return salvarAvisos(sock, jid, userJid);
-    }
-
-    if (buttonId === 'aviso_acao_desativar' || buttonId === 'aviso_desativar_todos') {
-      const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [] };
-      if (buttonId === 'aviso_desativar_todos') estado.produtosAtivos = [];
-      estado.acao = 'desativar';
-      avisosEstoqueEstado.set(userJid, estado);
-      return salvarAvisos(sock, jid, userJid);
-    }
-
     if (buttonId === 'aviso_continuar') return salvarAvisos(sock, jid, userJid);
     if (buttonId === 'menu_principal') return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
   } catch (error) {
     console.error('[FLOW6] Erro:', error);
-    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
@@ -272,18 +298,16 @@ carregarAvisosEstoque();
 
 module.exports = {
   processarFluxoSeguranca,
-  processarVotoEnquete,
+  processarRespostaFlowAviso,
   verificarRateLimit,
   enviarBloqueioTemporario,
   verificarParticipacaoContinua,
   revogarAcesso,
   enviarAvisoEstoque,
+  enviarAvisoEstoqueFlow,
   salvarAvisos,
-  carregarAvisosEstoque,
-  salvarAvisosEstoque,
   SEGURANCA_CONFIG,
   rateLimitEstado,
   avisosEstoqueEstado,
   participacaoEstado,
-  enquetesEstoque,
 };
