@@ -14,11 +14,15 @@ const PIX_CONFIG = {
   MSG_MENU_PIX: `💸 *MENU DE OPÇÕES DE PIX* 💸\n\nEscolha um dos valores disponíveis para recarregar sua conta ou selecione "Digite outro valor" para inserir um valor personalizado.`,
   MSG_GERANDO_PAGAMENTO: `⏳ *Gerando pagamento...*\n\nAguarde um momento enquanto criamos seu PIX.`,
   MSG_PAGAMENTO_GERADO: `✅ *Pagamento gerado com sucesso!*`,
-  MSG_PAGAMENTO_PENDENTE: (id, valor) => `⚠️ *PAGAMENTO PENDENTE!*\n\nDesculpe, você já possui um pagamento em aberto.\nPague a cobrança anterior ou aguarde o vencimento para gerar um novo pagamento.\n\n🆔 *ID:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
-  MSG_PIX_INFO: (id, valor, vencimento, expiracaoMin) => `💰 *ADICIONAR SALDO COM PIX AUTOMÁTICO* 💠\n\n⚠️ Você está prestes a adicionar saldo ao bot!\n\nEscaneie o QR Code acima ou utilize o código PIX enviado abaixo.\n\nO PIX expira em ${expiracaoMin} minutos.\n\nO saldo será creditado automaticamente após a confirmação do pagamento.\n\n⚠️ *ADICIONE APENAS O QUE FOR USAR!*\nNão realizamos reembolsos.\n\n━━━━━━━━❪❃❫━━━━━━━━\n🆔 *ID da Compra:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n📅 *Vencimento:* ${vencimento}\n━━━━━━━━❪❃❫━━━━━━━━\n\n🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
+  MSG_PAGAMENTO_PENDENTE: (id, valor) =>
+    `⚠️ *PAGAMENTO PENDENTE!*\n\nDesculpe, você já possui um pagamento em aberto.\nPague a cobrança anterior ou aguarde o vencimento para gerar um novo pagamento.\n\n🆔 *ID:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
+  MSG_PIX_INFO: (id, valor, vencimento, expiracaoMin) =>
+    `💰 *ADICIONAR SALDO COM PIX AUTOMÁTICO* 💠\n\n⚠️ Você está prestes a adicionar saldo ao bot!\n\nEscaneie o QR Code acima ou utilize o código PIX enviado abaixo.\n\nO PIX expira em ${expiracaoMin} minutos.\n\nO saldo será creditado automaticamente após a confirmação do pagamento.\n\n⚠️ *ADICIONE APENAS O QUE FOR USAR!*\nNão realizamos reembolsos.\n\n━━━━━━━━❪❃❫━━━━━━━━\n🆔 *ID da Compra:* ${id}\n💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n📅 *Vencimento:* ${vencimento}\n━━━━━━━━❪❃❫━━━━━━━━\n\n🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
   MSG_CODIGO_PRONTO: `📋 *Seu código de pagamento está pronto.*\n\nClique abaixo para copiar.`,
-  MSG_DIGITAR_VALOR: (min, max) => `💰 *ADICIONAR SALDO*\n\nQual valor deseja recarregar?\n\nInforme um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\nDigite o valor desejado abaixo.\n\n⏳ Aguardando sua resposta...`,
-  MSG_VALOR_INVALIDO: (min, max) => `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
+  MSG_DIGITAR_VALOR: (min, max) =>
+    `💰 *ADICIONAR SALDO*\n\nQual valor deseja recarregar?\n\nInforme um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\nDigite o valor desejado abaixo.\n\n⏳ Aguardando sua resposta...`,
+  MSG_VALOR_INVALIDO: (min, max) =>
+    `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
   MSG_CANCELADO: `❌ *Operação cancelada com sucesso.*\n\nNada foi descontado do seu saldo.`,
   PALAVRAS_CANCELAR: ['cancelar', 'cancel', 'sair', 'voltar'],
   BOTAO_DIGITAR_OUTRO: '✏️ Digitar outro valor',
@@ -100,8 +104,25 @@ function parseValor(texto) {
   return Math.round(numero * 100);
 }
 
+// Botões estilo Instagram (buttonsMessage -> botões embaixo, sem bloco "Código:" em cima)
+function btnCopy(text, code) {
+  return {
+    buttonId: `copy_${Date.now()}`,
+    buttonText: { displayText: text },
+    type: 1,
+    nativeFlowInfo: {
+      name: 'cta_copy',
+      paramsJson: JSON.stringify({ display_text: text, copy_code: code }),
+    },
+  };
+}
+
 function btnReply(text, id) {
-  return { type: 'quick_reply', id, text };
+  return {
+    buttonId: id,
+    buttonText: { displayText: text },
+    type: 1,
+  };
 }
 
 // ============================================================================
@@ -116,45 +137,21 @@ async function enviarMenuPix(sock, jid) {
   botoes.push(btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'));
 
   await sock.sendMessage(jid, {
-    interactive: {
-      body: PIX_CONFIG.MSG_MENU_PIX,
-      nativeFlow: { buttons: botoes },
-    },
-  });
-}
-
-// Botão cta_copy isolado (não misturar com quick_reply na mesma mensagem)
-async function enviarBotaoCopiar(sock, jid, texto, codigo, displayText = PIX_CONFIG.BOTAO_COPIAR_PIX) {
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: texto,
-      footer: PIX_CONFIG.PIX_NOME,
-      nativeFlow: {
-        buttons: [
-          { type: 'cta_copy', text: displayText, code: codigo },
-        ],
-      },
-    },
+    text: PIX_CONFIG.MSG_MENU_PIX,
+    footer: PIX_CONFIG.PIX_NOME,
+    buttons: botoes,
   });
 }
 
 async function enviarPagamentoPendente(sock, jid, pendente) {
-  const texto = PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor);
-
-  // 1ª mensagem: cta_copy sozinho
-  await enviarBotaoCopiar(sock, jid, texto, pendente.pixCode);
-
-  // 2ª mensagem: botões de menu (quick_reply)
   await sock.sendMessage(jid, {
-    interactive: {
-      body: 'Escolha uma opção:',
-      nativeFlow: {
-        buttons: [
-          btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
-          btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
-        ],
-      },
-    },
+    text: PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor),
+    footer: PIX_CONFIG.PIX_NOME,
+    buttons: [
+      btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
+      btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
+      btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
+    ],
   });
 }
 
@@ -194,8 +191,14 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
-  // Botão copiar código (cta_copy isolado)
-  await enviarBotaoCopiar(sock, jid, PIX_CONFIG.MSG_CODIGO_PRONTO, pixCode, PIX_CONFIG.BOTAO_COPIAR_PIX);
+  // Botão copiar código embaixo (sem mostrar "Código:")
+  await sock.sendMessage(jid, {
+    text: PIX_CONFIG.MSG_CODIGO_PRONTO,
+    footer: PIX_CONFIG.PIX_NOME,
+    buttons: [
+      btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pixCode),
+    ],
+  });
 
   const pagamento = { id: idPagamento, valor, pixCode, expiraEm: vencimento.getTime(), criadoEm: agora.getTime() };
   pagamentosPendentes.set(userJid, pagamento);
@@ -209,19 +212,17 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
 
 async function enviarPedirValor(sock, jid) {
   await sock.sendMessage(jid, {
-    interactive: {
-      body: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
-      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')] },
-    },
+    text: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
+    footer: PIX_CONFIG.PIX_NOME,
+    buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')],
   });
 }
 
 async function enviarCancelado(sock, jid) {
   await sock.sendMessage(jid, {
-    interactive: {
-      body: PIX_CONFIG.MSG_CANCELADO,
-      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')] },
-    },
+    text: PIX_CONFIG.MSG_CANCELADO,
+    footer: PIX_CONFIG.PIX_NOME,
+    buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
   });
 }
 
@@ -289,7 +290,6 @@ module.exports = {
   processarFluxoAdicionarSaldo,
   enviarMenuPix,
   enviarPagamentoPendente,
-  enviarBotaoCopiar,
   gerarEEnviarPix,
   verificarPagamentoPendente,
   gerarPixCode,
