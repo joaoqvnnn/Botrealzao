@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: doguinha-bot
+    runtime: node
+    plan: starter   # Starter ou superior para ter disco persistente
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TELEGRAM_TOKEN
+        sync: false          # você preenche no dashboard
+      - key: OWNER_TELEGRAM_ID
+        sync: false
+      - key: OWNER_WHATSAPP_NUMBER
+        sync: false
+      - key: USE_PAIRING_CODE
+        value: "true"
+      - key: AUTH_FOLDER
+        value: /var/data/auth_info
+      - key: PORT
+        value: "3000"
+    disk:
+      name: auth-disk
+      mountPath: /var/data
+      sizeGB: 1
