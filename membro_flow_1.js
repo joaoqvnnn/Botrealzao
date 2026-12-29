@@ -242,20 +242,13 @@ async function verificarParticipacao(sock, identidades) {
   return { noCanal, noGrupo, debug };
 }
 
+// Helpers de botão válidos no Baileys 7.3.0 (interactive.nativeFlow)
 function btnReply(text, id) {
-  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+  return { type: 'quick_reply', text, id };
 }
 
 function btnUrl(text, url) {
-  return {
-    buttonId: `url_${Date.now()}`,
-    buttonText: { displayText: text },
-    type: 2,
-    nativeFlowInfo: {
-      name: 'cta_url',
-      paramsJson: JSON.stringify({ display_text: text, url, merchant_url: url }),
-    },
-  };
+  return { type: 'cta_url', text, url };
 }
 
 async function enviarAcessoRestrito(sock, jid) {
@@ -265,9 +258,11 @@ async function enviarAcessoRestrito(sock, jid) {
   botoes.push(btnReply('✅ Verificar Participação', 'verificar_participacao'));
 
   await sock.sendMessage(jid, {
-    text: CONFIG.MSG_ACESSO_RESTRITO,
-    footer: CONFIG.LOJA_NOME,
-    buttons: botoes,
+    interactive: {
+      body: CONFIG.MSG_ACESSO_RESTRITO,
+      footer: CONFIG.LOJA_NOME,
+      nativeFlow: { buttons: botoes },
+    },
   });
 }
 
@@ -278,9 +273,11 @@ async function enviarNaoInscrito(sock, jid, faltando) {
   botoes.push(btnReply('✅ Verificar Participação', 'verificar_participacao'));
 
   await sock.sendMessage(jid, {
-    text: CONFIG.MSG_NAO_INSCRITO(faltando),
-    footer: CONFIG.LOJA_NOME,
-    buttons: botoes,
+    interactive: {
+      body: CONFIG.MSG_NAO_INSCRITO(faltando),
+      footer: CONFIG.LOJA_NOME,
+      nativeFlow: { buttons: botoes },
+    },
   });
 }
 
@@ -289,15 +286,16 @@ async function enviarMenuPrincipal(sock, jid, usuario) {
   const botoes = CONFIG.BOTOES_MENU.map(b => btnReply(b.text, b.id));
 
   await sock.sendMessage(jid, {
-    text: texto,
-    footer: CONFIG.LOJA_NOME,
-    buttons: botoes,
+    interactive: {
+      body: texto,
+      nativeFlow: { buttons: botoes },
+    },
   });
 }
 
 async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msgKey, usuario) {
   if (buttonId === 'verificar_participacao') {
-    const { noCanal, noGrupo, debug } = await verificarParticipacao(sock, identidades);
+    const { noCanal, noGrupo } = await verificarParticipacao(sock, identidades);
     if (noCanal && noGrupo) {
       usuario.verificado = true;
       flow6.participacaoEstado.set(userJid, { verificado: true, ultimaVerificacao: Date.now() });
@@ -341,7 +339,6 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
 
   if (!buttonId && texto) return enviarMenuPrincipal(sock, jid, usuario);
   if (buttonId) {
-    await sock.sendMessage(jid, { text: '⚠️ Opção não reconhecida. Retornando ao menu...' });
     await enviarMenuPrincipal(sock, jid, usuario);
   }
 }
