@@ -228,7 +228,15 @@ function extrairButtonId(msg) {
   if (paramsJson) {
     try {
       const p = JSON.parse(paramsJson);
-      return p.id || p.selected_id || p.selectedId || p.buttonId || p.row_id || p.selected_row_id || null;
+      return (
+        p.id ||
+        p.selected_id ||
+        p.selectedId ||
+        p.buttonId ||
+        p.row_id ||
+        p.selected_row_id ||
+        null
+      );
     } catch (_) {
       return null;
     }
@@ -800,6 +808,19 @@ async function gerarCodigoPareamento(ctx, numero) {
   }
 }
 
+function encontrarUsuarioPorNumero(numero) {
+  const limpo = String(numero).replace(/\D/g, '');
+  if (usuariosPorNumero.has(limpo)) {
+    return usuariosPorNumero.get(limpo);
+  }
+  for (const [jid, u] of usuarios.entries()) {
+    if ((u.numero || '').includes(limpo) || jid.includes(limpo)) {
+      return jid;
+    }
+  }
+  return null;
+}
+
 function registrarHandlersTelegram(bot) {
   const isOwner = (ctx) => !OWNER_TELEGRAM_ID || String(ctx.from.id) === String(OWNER_TELEGRAM_ID);
 
@@ -812,10 +833,13 @@ function registrarHandlersTelegram(bot) {
       `• \`/setgrupojid <jid@g.us>\` — configurar grupo pelo JID\n` +
       `• \`/setcanal <link>\` — configurar canal pelo link\n` +
       `• \`/setcanaljid <jid@newsletter>\` — configurar canal pelo JID\n` +
-      `• \`/setflowaviso <FLOW_ID>\` — configurar Flow da Central de Avisos\n` +
+      `• \`/setflowaviso <FLOW_ID>\` — Flow da Central de Avisos (opcional)\n` +
       `• \`/setbanner <URL>\` — banner do Flow\n` +
-      `• \`/canalmodo auto|strict|liberado\` — modo de verificação do canal\n` +
-      `• \`/links\` — ver links/JIDs configurados\n` +
+      `• \`/addsaldo 554499564227 50\` — adicionar saldo (teste)\n` +
+      `• \`/setsaldo 554499564227 100\` — definir saldo (teste)\n` +
+      `• \`/listusers\` — listar usuários\n` +
+      `• \`/canalmodo auto|strict|liberado\` — modo de verificação\n` +
+      `• \`/links\` — ver configurações\n` +
       `• \`/diag 554499564227\` — diagnosticar verificação\n` +
       `• \`/preview\` — enviar preview no seu WhatsApp\n` +
       `• \`/status\` — status da conexão\n` +
@@ -824,16 +848,105 @@ function registrarHandlersTelegram(bot) {
     );
   });
 
+  // /pair <numero>
   bot.hears(/^\/?pair\s*(\d{10,15})$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     await gerarCodigoPareamento(ctx, ctx.match[1]);
   });
 
+  // Número puro
   bot.hears(/^(\d{10,15})$/, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     await gerarCodigoPareamento(ctx, ctx.match[1]);
   });
 
+  // /addsaldo <numero> <valor>
+  bot.hears(/^\/addsaldo\s+(\d{10,15})\s+(\d+([.,]\d+)?)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const numero = ctx.match[1].replace(/\D/g, '');
+    const valorTexto = ctx.match[2].replace(',', '.');
+    const valor = Math.round(parseFloat(valorTexto) * 100);
+
+    if (isNaN(valor) || valor <= 0) {
+      return ctx.reply('❌ Valor inválido. Use: /addsaldo 554499564227 50');
+    }
+
+    let userJid = encontrarUsuarioPorNumero(numero);
+    if (!userJid) {
+      userJid = `${numero}@s.whatsapp.net`;
+      const novo = obterUsuario(userJid, 'Teste');
+      novo.verificado = true;
+      usuarios.set(userJid, novo);
+    }
+
+    const usuario = usuarios.get(userJid);
+    const saldoAnterior = usuario.saldo || 0;
+    usuario.saldo = saldoAnterior + valor;
+
+    await ctx.reply(
+      `✅ *Saldo adicionado!*\n\n` +
+      `📱 Número: ${numero}\n` +
+      `💰 Valor: R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n` +
+      `👛 Saldo anterior: R$ ${(saldoAnterior / 100).toFixed(2).replace('.', ',')}\n` +
+      `💳 Saldo atual: R$ ${(usuario.saldo / 100).toFixed(2).replace('.', ',')}`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  // /setsaldo <numero> <valor>
+  bot.hears(/^\/setsaldo\s+(\d{10,15})\s+(\d+([.,]\d+)?)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const numero = ctx.match[1].replace(/\D/g, '');
+    const valorTexto = ctx.match[2].replace(',', '.');
+    const valor = Math.round(parseFloat(valorTexto) * 100);
+
+    if (isNaN(valor) || valor < 0) {
+      return ctx.reply('❌ Valor inválido. Use: /setsaldo 554499564227 100');
+    }
+
+    let userJid = encontrarUsuarioPorNumero(numero);
+    if (!userJid) {
+      userJid = `${numero}@s.whatsapp.net`;
+      const novo = obterUsuario(userJid, 'Teste');
+      novo.verificado = true;
+      usuarios.set(userJid, novo);
+    }
+
+    const usuario = usuarios.get(userJid);
+    const saldoAnterior = usuario.saldo || 0;
+    usuario.saldo = valor;
+
+    await ctx.reply(
+      `✅ *Saldo definido!*\n\n` +
+      `📱 Número: ${numero}\n` +
+      `👛 Anterior: R$ ${(saldoAnterior / 100).toFixed(2).replace('.', ',')}\n` +
+      `💳 Atual: R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  // /listusers
+  bot.command('listusers', async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    if (usuarios.size === 0) {
+      return ctx.reply('Nenhum usuário registrado ainda.');
+    }
+    const linhas = [];
+    let i = 1;
+    for (const [jid, u] of usuarios.entries()) {
+      linhas.push(
+        `${i}. *${u.nome || 'Usuário'}*\n` +
+        `📱 ${u.numero || '-'}\n` +
+        `💰 R$ ${((u.saldo || 0) / 100).toFixed(2).replace('.', ',')}\n` +
+        `💎 R$ ${((u.bonus || 0) / 100).toFixed(2).replace('.', ',')}\n` +
+        `✅ ${u.verificado ? 'Verificado' : 'Não verificado'}`
+      );
+      i++;
+    }
+    await ctx.reply(linhas.slice(0, 20).join('\n\n'), { parse_mode: 'Markdown' });
+  });
+
+  // /setgrupo <link>
   bot.hears(/^\/setgrupo\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const link = ctx.match[1].trim();
@@ -850,6 +963,7 @@ function registrarHandlersTelegram(bot) {
     }
   });
 
+  // /setgrupojid <jid@g.us>
   bot.hears(/^\/setgrupojid\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const jid = ctx.match[1].trim();
@@ -859,6 +973,7 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ Grupo configurado pelo JID:\n\`${jid}\``, { parse_mode: 'Markdown' });
   });
 
+  // /setcanal <link>
   bot.hears(/^\/setcanal\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const link = ctx.match[1].trim();
@@ -877,6 +992,7 @@ function registrarHandlersTelegram(bot) {
     }
   });
 
+  // /setcanaljid <jid@newsletter>
   bot.hears(/^\/setcanaljid\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const jid = ctx.match[1].trim();
@@ -886,6 +1002,7 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ Canal configurado pelo JID:\n\`${jid}\``, { parse_mode: 'Markdown' });
   });
 
+  // /setflowaviso <FLOW_ID>
   bot.hears(/^\/setflowaviso\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const id = ctx.match[1].trim();
@@ -895,6 +1012,7 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ FLOW_AVISO_ID configurado: \`${id}\``, { parse_mode: 'Markdown' });
   });
 
+  // /setbanner <URL>
   bot.hears(/^\/setbanner\s+(.+)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const url = ctx.match[1].trim();
@@ -904,6 +1022,7 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ Banner configurado!`);
   });
 
+  // /canalmodo auto|strict|liberado
   bot.hears(/^\/canalmodo\s+(auto|strict|liberado)$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     CONFIG.CANAL_MODO = ctx.match[1].toLowerCase();
@@ -911,6 +1030,7 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ Modo de verificação do canal: *${CONFIG.CANAL_MODO}*`, { parse_mode: 'Markdown' });
   });
 
+  // /links
   bot.command('links', async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     await ctx.reply(
@@ -922,6 +1042,7 @@ function registrarHandlersTelegram(bot) {
     );
   });
 
+  // /diag <numero>
   bot.hears(/^\/diag\s+(\d{10,15})$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
@@ -942,6 +1063,7 @@ function registrarHandlersTelegram(bot) {
     );
   });
 
+  // /preview
   bot.command('preview', async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     if (!OWNER_WHATSAPP_NUMBER) return ctx.reply('❌ Configure OWNER_WHATSAPP_NUMBER no Render.');
@@ -955,10 +1077,12 @@ function registrarHandlersTelegram(bot) {
     }
   });
 
+  // /myid
   bot.command('myid', (ctx) => {
     ctx.reply(`Seu Telegram ID: \`${ctx.from.id}\``, { parse_mode: 'Markdown' });
   });
 
+  // /status
   bot.command('status', (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     const conectado = !!sockGlobal?.user;
@@ -977,6 +1101,7 @@ function registrarHandlersTelegram(bot) {
     );
   });
 
+  // /pair (sem número)
   bot.command('pair', (ctx) => {
     ctx.reply('Use: `/pair 554499564227`', { parse_mode: 'Markdown' });
   });
