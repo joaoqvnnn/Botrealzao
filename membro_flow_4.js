@@ -22,7 +22,7 @@ const CONTA_CONFIG = {
 const estadosBonus = new Map();
 
 function btnReply(text, id) {
-  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+  return { type: 'quick_reply', text, id };
 }
 
 function obterDadosConta(usuario) {
@@ -91,13 +91,17 @@ function gerarPdfBuffer(usuario) {
 
 async function enviarMinhaConta(sock, jid, usuario) {
   await sock.sendMessage(jid, {
-    text: CONTA_CONFIG.MSG_MINHA_CONTA(obterDadosConta(usuario)),
-    footer: CONTA_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('🛍️ Minhas Compras', 'conta_minhas_compras'),
-      btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body: CONTA_CONFIG.MSG_MINHA_CONTA(obterDadosConta(usuario)),
+      footer: CONTA_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('🛍️ Minhas Compras', 'conta_minhas_compras'),
+          btnReply('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
@@ -123,12 +127,16 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
   const bonus = usuario.bonus || 0;
   if (bonus <= 0) {
     return sock.sendMessage(jid, {
-      text: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
-      footer: CONTA_CONFIG.LOJA_NOME,
-      buttons: [
-        btnReply('🏠 Menu Principal', 'menu_principal'),
-        btnReply('📋 Minha Conta', 'menu_minha_conta'),
-      ],
+      interactive: {
+        body: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
+        footer: CONTA_CONFIG.LOJA_NOME,
+        nativeFlow: {
+          buttons: [
+            btnReply('🏠 Menu Principal', 'menu_principal'),
+            btnReply('📋 Minha Conta', 'menu_minha_conta'),
+          ],
+        },
+      },
     });
   }
   const estado = estadosBonus.get(userJid) || {};
@@ -142,20 +150,26 @@ async function iniciarResgateBonus(sock, jid, userJid, usuario) {
       atual.timer = null;
       estadosBonus.set(userJid, atual);
       await sock.sendMessage(jid, {
-        text: CONTA_CONFIG.MSG_BONUS_EXPIRADO,
-        footer: CONTA_CONFIG.LOJA_NOME,
-        buttons: [
-          btnReply('🔄 Tentar Novamente', 'conta_resgatar_bonus'),
-          btnReply('🏠 Menu Principal', 'menu_principal'),
-        ],
+        interactive: {
+          body: CONTA_CONFIG.MSG_BONUS_EXPIRADO,
+          footer: CONTA_CONFIG.LOJA_NOME,
+          nativeFlow: {
+            buttons: [
+              btnReply('🔄 Tentar Novamente', 'conta_resgatar_bonus'),
+              btnReply('🏠 Menu Principal', 'menu_principal'),
+            ],
+          },
+        },
       });
     }
   }, CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS * 1000);
   estadosBonus.set(userJid, estado);
   await sock.sendMessage(jid, {
-    text: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
-    footer: CONTA_CONFIG.LOJA_NOME,
-    buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')],
+    interactive: {
+      body: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus),
+      footer: CONTA_CONFIG.LOJA_NOME,
+      nativeFlow: { buttons: [btnReply('❌ Cancelar', 'conta_cancelar_bonus')] },
+    },
   });
 }
 
@@ -175,12 +189,16 @@ async function processarValorBonus(sock, jid, userJid, textoRecebido, usuario) {
   usuario.saldo = saldoAnterior + valor;
   usuario.bonus = estado.bonusDisponivel - valor;
   await sock.sendMessage(jid, {
-    text: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
-    footer: CONTA_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-      btnReply('📋 Minha Conta', 'menu_minha_conta'),
-    ],
+    interactive: {
+      body: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(valor, saldoAnterior, usuario.saldo),
+      footer: CONTA_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+          btnReply('📋 Minha Conta', 'menu_minha_conta'),
+        ],
+      },
+    },
   });
 }
 
@@ -193,12 +211,16 @@ async function cancelarResgateBonus(sock, jid, userJid) {
     estadosBonus.set(userJid, estado);
   }
   await sock.sendMessage(jid, {
-    text: CONTA_CONFIG.MSG_BONUS_CANCELADO,
-    footer: CONTA_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('📋 Minha Conta', 'menu_minha_conta'),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body: CONTA_CONFIG.MSG_BONUS_CANCELADO,
+      footer: CONTA_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('📋 Minha Conta', 'menu_minha_conta'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
