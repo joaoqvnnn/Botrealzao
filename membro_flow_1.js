@@ -2,11 +2,11 @@
 // ============================================================================
 // FLUXO 1 - PONTO DE ENTRADA PRINCIPAL DO BOT (COMPLETO E ATUALIZADO)
 // ============================================================================
-// • Verificação Canal/Grupo com suporte a LID/PN e fallback de canal
-// • Botões na mensagem de "não inscrito" para tentar novamente
+// • Verificação Grupo (real) + Canal (com fallback para Baileys sem newsletter*)
+// • Botões na mensagem de "não inscrito"
 // • Roteamento para fluxos 2-6
 // • Pairing Code via Telegram
-// • /setcanal, /setcanaljid, /setgrupo, /setgrupojid, /diag, /canalmodo
+// • /setcanal, /setcanaljid, /setgrupo, /setgrupojid, /diag, /canalmodo, /canaisbot
 // • Servidor HTTP /health (Render)
 // ============================================================================
 
@@ -27,11 +27,11 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- IMPORTAÇÃO DOS FLUXOS ----------
-const flow2 = require('./membro_flow_2'); // Adicionar Saldo / PIX
-const flow3 = require('./membro_flow_3'); // Assinaturas Premium
-const flow4 = require('./membro_flow_4'); // Minha Conta / Compras / Bônus
-const flow5 = require('./membro_flow_5'); // Associados / Suporte
-const flow6 = require('./membro_flow_6'); // Aviso Estoque / Segurança
+const flow2 = require('./membro_flow_2');
+const flow3 = require('./membro_flow_3');
+const flow4 = require('./membro_flow_4');
+const flow5 = require('./membro_flow_5');
+const flow6 = require('./membro_flow_6');
 
 // ============================================================================
 // VARIÁVEIS DE AMBIENTE
@@ -49,27 +49,19 @@ const CONFIG_FILE = path.join(AUTH_FOLDER, 'config_links.json');
 // CONFIGURAÇÕES GLOBAIS
 // ============================================================================
 const CONFIG = {
-  // JIDs (resolvidos via /setgrupo, /setcanal ou /setcanaljid)
   CANAL_JID: process.env.CANAL_JID || '',
   GRUPO_JID: process.env.GRUPO_JID || '',
 
-  // Links (configurados via Telegram)
   CANAL_LINK: process.env.CANAL_LINK || '',
   GRUPO_LINK: process.env.GRUPO_LINK || '',
 
-  // Modo de verificação do canal:
-  // 'auto'     = tenta newsletterFollowers; se API falhar/sem suporte, usa fallback do bot inscrito
-  // 'strict'   = exige que newsletterFollowers confirme o usuário
-  // 'liberado' = considera canal sempre OK (só valida grupo)
+  // 'auto'     = usa newsletterFollowers se existir; senão considera canal OK (fallback)
+  // 'strict'   = exige newsletterFollowers real (pode falhar em Baileys sem suporte)
+  // 'liberado' = não verifica canal (só grupo)
   CANAL_MODO: process.env.CANAL_MODO || 'auto',
 
-  // Identidade da loja
   LOJA_NOME: 'DOGUINHA STORE',
-
-  // Reconexão
   RECONNECT_DELAY_MS: 5000,
-
-  // Participação: intervalo de re-verificação (5 min)
   PARTICIPACAO_CHECK_MS: 5 * 60 * 1000,
 
   // ========== MENSAGENS EDITÁVEIS ==========
@@ -162,8 +154,8 @@ function salvarConfigLinks() {
 // ============================================================================
 // ESTADO EM MEMÓRIA
 // ============================================================================
-const usuarios = new Map(); // userJid -> dados
-const usuariosPorNumero = new Map(); // dígitos -> userJid (para LID/PN)
+const usuarios = new Map();          // userJid -> dados
+const usuariosPorNumero = new Map(); // dígitos -> userJid
 
 let sockGlobal = null;
 let tgBot = null;
@@ -192,10 +184,6 @@ function obterUsuario(userJid, pushName = 'Usuário') {
   return usuarios.get(userJid);
 }
 
-/**
- * Extrai TODAS as identidades possíveis do usuário (remoteJid, remoteJidAlt, senderPn, dígitos).
- * Resolve o problema de LID vs PN no Baileys 7.x.
- */
 function extrairIdentidadesMensagem(msg) {
   const ids = new Set();
   const numeros = new Set();
@@ -288,37 +276,22 @@ async function resolverJidCanal(sock, link) {
   const codigo = extrairCodigoDoLink(link, 'canal');
   if (!codigo) throw new Error('Link de canal inválido. Use https://whatsapp.com/channel/...');
 
-  // Tentativa 1: newsletterMetadata com o código
   if (typeof sock.newsletterMetadata === 'function') {
     try {
       const meta = await sock.newsletterMetadata('invite', codigo);
       if (meta?.id) return meta.id;
     } catch (_) {}
 
-    // Tentativa 2: newsletterMetadata com link completo
     try {
       const meta = await sock.newsletterMetadata('invite', link);
       if (meta?.id) return meta.id;
     } catch (_) {}
-
-    // Tentativa 3: procurar entre canais inscritos pelo bot
-    try {
-      const inscritos = await sock.newsletterSubscribed();
-      for (const c of (inscritos || [])) {
-        if (!c?.id) continue;
-        try {
-          const meta = await sock.newsletterMetadata('jid', c.id);
-          const invite = meta?.preview?.invite || meta?.invite || meta?.inviteCode || meta?.thread_metadata?.invite;
-          if (invite && invite.includes(codigo)) return c.id;
-        } catch (_) {}
-      }
-    } catch (_) {}
   }
 
   throw new Error(
-    'Não foi possível resolver o JID do canal a partir do link.\n' +
+    'Não foi possível resolver o JID do canal pelo link.\n' +
     'Use /setcanaljid <JID> (ex: 1203630xxxx@newsletter).\n' +
-    'Dica: o bot precisa estar seguindo o canal para facilitar.'
+    'Dica: se o bot segue o canal, tente /canaisbot para listar os JIDs.'
   );
 }
 
@@ -401,73 +374,60 @@ async function verificarParticipacao(sock, identidades) {
     noCanal = true;
     debug.canalCheck = 'modo_liberado';
   } else if (CONFIG.CANAL_JID) {
-    try {
-      let followersList = null;
+    // Tenta newsletterFollowers só se existir
+    if (typeof sock.newsletterFollowers === 'function') {
+      try {
+        const res = await sock.newsletterFollowers(CONFIG.CANAL_JID);
+        const followersList = res?.followers || res || [];
+        debug.canalFollowersCount = Array.isArray(followersList) ? followersList.length : 0;
 
-      if (typeof sock.newsletterFollowers === 'function') {
-        try {
-          const res = await sock.newsletterFollowers(CONFIG.CANAL_JID);
-          followersList = res?.followers || res || [];
-          debug.canalFollowersCount = Array.isArray(followersList) ? followersList.length : 0;
-        } catch (e) {
-          debug.erroFollowers = e.message;
+        if (Array.isArray(followersList) && followersList.length > 0) {
+          noCanal = followersList.some(f => {
+            const cand = [f?.jid, f?.id, f?.phoneNumber, f?.lid].filter(Boolean);
+            for (const c of cand) {
+              try {
+                if (alvo.ids.has(jidNormalizedUser(c))) return true;
+              } catch (_) {}
+              const parte = (String(c).split('@')[0] || '').split(':')[0];
+              if (/^\d{8,15}$/.test(parte) && alvo.nums.has(parte)) return true;
+            }
+            return false;
+          });
+          debug.canalCheck = 'newsletterFollowers';
+        } else {
+          debug.erroFollowers = 'Lista de seguidores vazia.';
         }
-      } else {
-        debug.erroFollowers = 'newsletterFollowers indisponível';
+      } catch (e) {
+        debug.erroFollowers = e.message;
       }
+    } else {
+      debug.erroFollowers = 'newsletterFollowers indisponível nesta versão do Baileys.';
+    }
 
-      // Se temos lista real de seguidores, tenta casar
-      if (Array.isArray(followersList) && followersList.length > 0) {
-        noCanal = followersList.some(f => {
-          const cand = [
-            f?.jid, f?.id, f?.phoneNumber, f?.lid,
-          ].filter(Boolean);
-          if (cand.length === 0) return false;
-          for (const c of cand) {
-            try {
-              const norm = jidNormalizedUser(c);
-              if (alvo.ids.has(norm)) return true;
-            } catch (_) {}
-            const parte = (String(c).split('@')[0] || '').split(':')[0];
-            if (/^\d{8,15}$/.test(parte) && alvo.nums.has(parte)) return true;
-          }
-          return false;
-        });
-        debug.canalCheck = 'newsletterFollowers';
-      }
+    // Fallback: em modo 'auto', se não foi possível confirmar pelo método real,
+    // considera o canal OK (o usuário já passou pelo grupo).
+    if (!noCanal && CONFIG.CANAL_MODO === 'auto') {
+      noCanal = true;
+      debug.canalCheck = 'fallback_auto';
+      debug.aviso =
+        'Verificação individual de seguidores não suportada nesta versão do Baileys. ' +
+        'Canal considerado OK por fallback. Use /canalmodo strict para exigir verificação real.';
+    }
 
-      // Fallback conforme o modo
-      if (!noCanal && CONFIG.CANAL_MODO === 'auto') {
-        try {
-          const canaisBot = await sock.newsletterSubscribed();
-          const botNoCanal = (canaisBot || []).some(c => c.id === CONFIG.CANAL_JID);
-          if (botNoCanal) {
-            noCanal = true;
-            debug.canalCheck = 'fallback_bot_inscrito_auto';
-            debug.aviso =
-              'API newsletterFollowers não retornou seguidores; ' +
-              'fallback auto aprovou o canal porque o bot está inscrito. ' +
-              'Use /canalmodo strict para exigir verificação real.';
-          } else {
-            debug.erroCanal =
-              'Bot não está inscrito no canal configurado e newsletterFollowers não confirmou.';
-          }
-        } catch (e) {
-          debug.erroCanalFallback = e.message;
-        }
+    if (!noCanal && CONFIG.CANAL_MODO === 'strict') {
+      debug.canalModo = 'strict';
+      if (!debug.erroCanal) {
+        debug.erroCanal = 'Modo strict: não foi possível confirmar a inscrição no canal.';
       }
-
-      if (!noCanal && CONFIG.CANAL_MODO === 'strict') {
-        debug.canalModo = 'strict';
-        if (!debug.erroCanal) {
-          debug.erroCanal = 'Modo strict: usuário não encontrado em newsletterFollowers.';
-        }
-      }
-    } catch (e) {
-      debug.erroCanal = e.message;
     }
   } else {
-    debug.erroCanal = 'CANAL_JID não configurado.';
+    // Sem CANAL_JID configurado
+    if (CONFIG.CANAL_MODO === 'auto' || CONFIG.CANAL_MODO === 'liberado') {
+      noCanal = true;
+      debug.canalCheck = 'sem_jid_fallback_auto';
+    } else {
+      debug.erroCanal = 'CANAL_JID não configurado.';
+    }
   }
 
   return { noCanal, noGrupo, debug };
@@ -495,7 +455,6 @@ function montarBotoesAcesso() {
 
 async function enviarAcessoRestrito(sock, jid) {
   if (!CONFIG.CANAL_LINK || !CONFIG.GRUPO_LINK) {
-    // Ainda assim permite verificar se os JIDs existirem
     if (!CONFIG.CANAL_JID && !CONFIG.GRUPO_JID) {
       await sock.sendMessage(jid, { text: CONFIG.MSG_LINKS_NAO_CONFIGURADOS });
       return;
@@ -540,7 +499,6 @@ async function enviarMenuPrincipal(sock, jid, usuario) {
 // ============================================================================
 
 async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msgKey, usuario) {
-  // ---------- Verificar Participação ----------
   if (buttonId === 'verificar_participacao') {
     const { noCanal, noGrupo, debug } = await verificarParticipacao(sock, identidades);
     console.log('[PARTICIPAÇÃO]', {
@@ -564,7 +522,6 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
         grupo: !noGrupo,
       });
 
-      // Opcional: avisar dono no Telegram sobre falha (para facilitar /diag)
       if (tgBot && OWNER_TELEGRAM_ID) {
         tgBot.telegram
           .sendMessage(
@@ -582,13 +539,12 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Menu Principal ----------
   if (buttonId === 'menu_principal') {
     await enviarMenuPrincipal(sock, jid, usuario);
     return;
   }
 
-  // ---------- Fluxo 2: PIX / Adicionar Saldo ----------
+  // Fluxo 2
   if (
     buttonId === 'menu_adicionar_saldo' ||
     (buttonId && buttonId.startsWith('pix_')) ||
@@ -602,7 +558,7 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Fluxo 3: Assinaturas Premium ----------
+  // Fluxo 3
   if (
     buttonId === 'menu_assinaturas' ||
     (buttonId && buttonId.startsWith('premium_'))
@@ -619,7 +575,7 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Fluxo 4: Minha Conta / Compras / Bônus ----------
+  // Fluxo 4
   if (
     buttonId === 'menu_minha_conta' ||
     (buttonId && buttonId.startsWith('conta_'))
@@ -632,7 +588,7 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Fluxo 5: Associados / Suporte ----------
+  // Fluxo 5
   if (
     buttonId === 'menu_associados' ||
     buttonId === 'menu_suporte' ||
@@ -642,7 +598,7 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Fluxo 6: Aviso de Estoque / Segurança ----------
+  // Fluxo 6
   if (
     buttonId === 'menu_aviso_estoque' ||
     (buttonId && buttonId.startsWith('aviso_'))
@@ -651,7 +607,7 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     return;
   }
 
-  // ---------- Fallbacks ----------
+  // Fallbacks
   if (!buttonId && texto) {
     await enviarMenuPrincipal(sock, jid, usuario);
     return;
@@ -683,18 +639,17 @@ async function processarMensagem(sock, msg) {
     const usuario = obterUsuario(userJid, pushName);
     if (msg.pushName) usuario.nome = msg.pushName;
 
-    // Registra todas as identidades no usuário (para buscas futuras)
     for (const id of identidades.ids) usuario.identidades.add(id);
     for (const n of identidades.numeros) usuariosPorNumero.set(n, userJid);
 
-    // ---- 1. RATE LIMIT ----
+    // 1. Rate limit
     const { bloqueado, tempoRestante } = flow6.verificarRateLimit(userJid);
     if (bloqueado) {
       await flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
       return;
     }
 
-    // ---- 2. Verificação contínua ----
+    // 2. Verificação contínua
     if (usuario.verificado) {
       const estadoPart = flow6.participacaoEstado.get(userJid);
       const agora = Date.now();
@@ -713,11 +668,10 @@ async function processarMensagem(sock, msg) {
       }
     }
 
-    // ---- 3. Extrair botão e texto ----
     const buttonId = extrairButtonId(msg);
     const texto = extrairTexto(msg);
 
-    // ---- 4. Se não verificado ----
+    // 3. Se não verificado
     if (!usuario.verificado) {
       if (buttonId === 'verificar_participacao') {
         await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
@@ -727,7 +681,7 @@ async function processarMensagem(sock, msg) {
       return;
     }
 
-    // ---- 5. Rotear ----
+    // 4. Rotear
     await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
   } catch (error) {
     console.error('[PROCESSAR MENSAGEM] Erro:', error);
@@ -840,12 +794,12 @@ async function iniciarTelegramBot() {
       `• \`/setcanal <link>\` — configurar canal pelo link\n` +
       `• \`/setcanaljid <jid@newsletter>\` — configurar canal pelo JID\n` +
       `• \`/canalmodo auto|strict|liberado\` — modo de verificação do canal\n` +
+      `• \`/canaisbot\` — listar canais que o bot segue\n` +
       `• \`/links\` — ver links/JIDs configurados\n` +
-      `• \`/diag 554499564227\` — diagnosticar verificação do usuário\n` +
+      `• \`/diag 554499564227\` — diagnosticar verificação\n` +
       `• \`/preview\` — enviar preview no seu WhatsApp\n` +
       `• \`/status\` — status da conexão\n` +
-      `• \`/myid\` — seu Telegram ID\n\n` +
-      `⚠️ *Importante:* o número do bot precisa estar DENTRO do Grupo e SEGUINDO o Canal.`,
+      `• \`/myid\` — seu Telegram ID`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -899,8 +853,7 @@ async function iniciarTelegramBot() {
     } catch (err) {
       await ctx.reply(
         `❌ ${err.message}\n\n` +
-        `Se o bot já segue o canal, você pode pegar o JID nos logs ou usar /setcanaljid.\n` +
-        `Também é possível ver os canais que o bot segue enviando /canaisbot.`
+        `Use /canaisbot para listar canais que o bot segue e /setcanaljid <JID>.`
       );
     }
   });
@@ -917,6 +870,9 @@ async function iniciarTelegramBot() {
   tgBot.command('canaisbot', async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    if (typeof sockGlobal.newsletterSubscribed !== 'function') {
+      return ctx.reply('⚠️ Sua versão do Baileys não expõe `newsletterSubscribed`. Configure o canal com /setcanaljid <JID>.');
+    }
     try {
       const lista = await sockGlobal.newsletterSubscribed();
       if (!lista || lista.length === 0) return ctx.reply('Nenhum canal seguido pelo bot.');
@@ -1052,6 +1008,7 @@ async function boot() {
   console.log(`   • TELEGRAM_TOKEN: ${TELEGRAM_TOKEN ? 'definido ✅' : 'NÃO DEFINIDO ❌'}`);
   console.log(`   • OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID || 'NÃO DEFINIDO ❌'}`);
   console.log(`   • PORT: ${PORT}`);
+  console.log(`   • CANAL_MODO: ${CONFIG.CANAL_MODO}`);
 
   carregarConfigLinks();
   iniciarServidorHttp();
