@@ -1,8 +1,5 @@
 // membro_flow_2.js
-// ============================================================================
 // FLUXO 2 - ADICIONAR SALDO COM PIX AUTOMÁTICO
-// Copy Code estilo Instagram (buttonsMessage + nativeFlowInfo cta_copy)
-// ============================================================================
 
 const { delay } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
@@ -17,7 +14,7 @@ const PIX_CONFIG = {
   PIX_CIDADE: 'SAO PAULO',
 
   EXPIRACAO_MINUTOS: 2,
-  DELAY_GERACAO_MS: 1500,
+  DELAY_GERACAO_MS: 1200,
 
   MSG_MENU_PIX:
     `💸 *MENU DE OPÇÕES DE PIX* 💸\n\n` +
@@ -51,19 +48,16 @@ const PIX_CONFIG = {
     `🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
 
   MSG_CODIGO_PRONTO:
-    `📋 *Seu código de pagamento está pronto.*\n\n` +
-    `Clique no botão abaixo para copiar.`,
+    `📋 *Seu código de pagamento está pronto.*\n\nClique abaixo para copiar.`,
 
   MSG_DIGITAR_VALOR: (min, max) =>
     `💰 *ADICIONAR SALDO*\n\n` +
     `Qual valor deseja recarregar?\n\n` +
     `Informe um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\n` +
-    `Digite o valor desejado abaixo.\n\n` +
-    `⏳ Aguardando sua resposta...`,
+    `Digite o valor desejado abaixo.\n\n⏳ Aguardando sua resposta...`,
 
   MSG_VALOR_INVALIDO: (min, max) =>
-    `⚠️ *Valor inválido.*\n\n` +
-    `Digite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
+    `⚠️ *Valor inválido.*\n\nDigite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
 
   MSG_CANCELADO:
     `❌ *Operação cancelada com sucesso.*\n\nNada foi descontado do seu saldo.`,
@@ -73,7 +67,7 @@ const PIX_CONFIG = {
   BOTAO_DIGITAR_OUTRO: '✏️ Digitar outro valor',
   BOTAO_MENU_PRINCIPAL: '🏠 Menu Principal',
   BOTAO_MENU_PIX: '💸 Menu PIX',
-  BOTAO_COPIAR_PIX: 'Copiar código',
+  BOTAO_COPIAR_PIX: '📋 Copiar código',
   BOTAO_CANCELAR: '❌ Cancelar',
 };
 
@@ -162,28 +156,35 @@ function parseValor(texto) {
   return Math.round(numero * 100);
 }
 
+// Helpers de botão compatíveis com Baileys 7.3.0 (interactive.nativeFlow)
+function btnReply(text, id) {
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
+}
+
+function btnCopy(text, code) {
+  const params = JSON.stringify({ display_text: text, copy_code: code });
+  return {
+    type: 'cta_copy',
+    name: 'cta_copy',
+    text,
+    code,
+    copy_code: code,
+    buttonParamsJson: params,
+    paramsJson: params,
+  };
+}
+
 // ============================================================================
 // ENVIO DE MENSAGENS
 // ============================================================================
 
 async function enviarMenuPix(sock, jid) {
-  const botoes = PIX_CONFIG.VALORES_MENU.map(valor => ({
-    type: 'quick_reply',
-    text: formatarValor(valor),
-    id: `pix_valor_${valor}`,
-  }));
-
-  botoes.push({
-    type: 'quick_reply',
-    text: PIX_CONFIG.BOTAO_DIGITAR_OUTRO,
-    id: 'pix_digitar_valor',
-  });
-
-  botoes.push({
-    type: 'quick_reply',
-    text: PIX_CONFIG.BOTAO_MENU_PRINCIPAL,
-    id: 'menu_principal',
-  });
+  const botoes = PIX_CONFIG.VALORES_MENU.map(valor =>
+    btnReply(formatarValor(valor), `pix_valor_${valor}`)
+  );
+  botoes.push(btnReply(PIX_CONFIG.BOTAO_DIGITAR_OUTRO, 'pix_digitar_valor'));
+  botoes.push(btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'));
 
   await sock.sendMessage(jid, {
     interactive: {
@@ -193,63 +194,38 @@ async function enviarMenuPix(sock, jid) {
   });
 }
 
-/**
- * Envia botão Copy Code estilo Instagram (buttonsMessage + nativeFlowInfo cta_copy).
- * O código NÃO aparece no texto da mensagem — fica oculto e é copiado ao tocar.
- */
-async function enviarBotaoCopiarInstagram(sock, jid, texto, codigo, displayText = 'Copiar código') {
+async function enviarBotaoCopiarInstagram(sock, jid, texto, codigo, displayText = PIX_CONFIG.BOTAO_COPIAR_PIX) {
   await sock.sendMessage(jid, {
-    text: texto,
-    footer: PIX_CONFIG.PIX_NOME,
-    templateButtons: [
-      {
-        index: 1,
-        nativeFlowInfo: {
-          name: 'cta_copy',
-          paramsJson: JSON.stringify({
-            display_text: displayText,
-            copy_code: codigo,
-          }),
-        },
+    interactive: {
+      body: texto,
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: {
+        buttons: [btnCopy(displayText, codigo)],
       },
-    ],
+    },
   });
 }
 
 async function enviarPagamentoPendente(sock, jid, pendente) {
   const texto = PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor);
 
-  // Botão Copy Code estilo Instagram + Menu PIX + Menu Principal na mesma bolha
   await sock.sendMessage(jid, {
-    text: texto,
-    footer: PIX_CONFIG.PIX_NOME,
-    templateButtons: [
-      {
-        index: 1,
-        nativeFlowInfo: {
-          name: 'cta_copy',
-          paramsJson: JSON.stringify({
-            display_text: PIX_CONFIG.BOTAO_COPIAR_PIX,
-            copy_code: pendente.pixCode,
-          }),
-        },
+    interactive: {
+      body: texto,
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: {
+        buttons: [
+          btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
+          btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
+          btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
+        ],
       },
-      {
-        index: 2,
-        quickReplyButton: { displayText: PIX_CONFIG.BOTAO_MENU_PIX, id: 'menu_pix' },
-      },
-      {
-        index: 3,
-        quickReplyButton: { displayText: PIX_CONFIG.BOTAO_MENU_PRINCIPAL, id: 'menu_principal' },
-      },
-    ],
+    },
   });
 }
 
 async function gerarEEnviarPix(sock, jid, userJid, valor) {
-  const msgGerando = await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_GERANDO_PAGAMENTO,
-  });
+  const msgGerando = await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_GERANDO_PAGAMENTO });
 
   await delay(PIX_CONFIG.DELAY_GERACAO_MS);
 
@@ -263,10 +239,7 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
   });
 
   try {
-    await sock.sendMessage(jid, {
-      text: PIX_CONFIG.MSG_PAGAMENTO_GERADO,
-      edit: msgGerando.key,
-    });
+    await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_PAGAMENTO_GERADO, edit: msgGerando.key });
   } catch (_) {}
 
   const agora = new Date();
@@ -277,39 +250,18 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
 
   let qrBuffer = null;
   try {
-    qrBuffer = await QRCode.toBuffer(pixCode, {
-      type: 'png',
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-    });
+    qrBuffer = await QRCode.toBuffer(pixCode, { type: 'png', width: 512, margin: 2, errorCorrectionLevel: 'M' });
   } catch (_) {}
 
-  const textoPix = PIX_CONFIG.MSG_PIX_INFO(
-    idPagamento,
-    valor,
-    vencimentoStr,
-    PIX_CONFIG.EXPIRACAO_MINUTOS
-  );
+  const textoPix = PIX_CONFIG.MSG_PIX_INFO(idPagamento, valor, vencimentoStr, PIX_CONFIG.EXPIRACAO_MINUTOS);
 
   if (qrBuffer) {
-    await sock.sendMessage(jid, {
-      image: qrBuffer,
-      caption: textoPix,
-      mimetype: 'image/png',
-    });
+    await sock.sendMessage(jid, { image: qrBuffer, caption: textoPix, mimetype: 'image/png' });
   } else {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
-  // Mensagem separada com botão copy code estilo Instagram
-  await enviarBotaoCopiarInstagram(
-    sock,
-    jid,
-    PIX_CONFIG.MSG_CODIGO_PRONTO,
-    pixCode,
-    PIX_CONFIG.BOTAO_COPIAR_PIX
-  );
+  await enviarBotaoCopiarInstagram(sock, jid, PIX_CONFIG.MSG_CODIGO_PRONTO, pixCode, PIX_CONFIG.BOTAO_COPIAR_PIX);
 
   const pagamento = {
     id: idPagamento,
@@ -333,9 +285,7 @@ async function enviarPedirValor(sock, jid) {
     interactive: {
       body: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
       nativeFlow: {
-        buttons: [
-          { type: 'quick_reply', text: PIX_CONFIG.BOTAO_CANCELAR, id: 'pix_cancelar' },
-        ],
+        buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')],
       },
     },
   });
@@ -346,9 +296,7 @@ async function enviarCancelado(sock, jid) {
     interactive: {
       body: PIX_CONFIG.MSG_CANCELADO,
       nativeFlow: {
-        buttons: [
-          { type: 'quick_reply', text: PIX_CONFIG.BOTAO_MENU_PRINCIPAL, id: 'menu_principal' },
-        ],
+        buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
       },
     },
   });
@@ -424,9 +372,7 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
   } catch (error) {
     console.error('[FLOW2] Erro:', error);
     try {
-      await sock.sendMessage(jid, {
-        text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.',
-      });
+      await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' });
     } catch (_) {}
   }
 }
