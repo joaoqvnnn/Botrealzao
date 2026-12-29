@@ -44,7 +44,7 @@ function formatarTempo(segundos) {
 }
 
 function btnReply(text, id) {
-  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+  return { type: 'quick_reply', text, id };
 }
 
 function carregarAvisosEstoque() {
@@ -67,10 +67,6 @@ function salvarAvisosEstoque() {
     fs.writeFileSync(AVISOS_FILE, JSON.stringify(obj, null, 2));
   } catch (_) {}
 }
-
-// ============================================================================
-// RATE LIMIT
-// ============================================================================
 
 function verificarRateLimit(userJid) {
   const agora = Date.now();
@@ -125,10 +121,7 @@ async function revogarAcesso(sock, jid, userJid) {
   await sock.sendMessage(jid, { text: SEGURANCA_CONFIG.MSG_BLOQUEIO_SAIDA });
 }
 
-// ============================================================================
-// CENTRAL DE AVISOS (Enquete multi-seleção + persistência real)
-// ============================================================================
-
+// Enquete com múltipla seleção (pode marcar vários produtos) + persistência real
 async function enviarAvisoEstoque(sock, jid, userJid) {
   const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
   const values = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(formatarLabelProduto);
@@ -148,18 +141,22 @@ async function enviarAvisoEstoque(sock, jid, userJid) {
   const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
 
   await sock.sendMessage(jid, {
-    text:
-      `📦 *CENTRAL DE AVISOS*\n\n` +
-      `Marque *um ou mais produtos* na enquete acima e toque em *Votar/Enviar*.\n\n` +
-      `Ativos atualmente (${ativos.length}):\n` +
-      (ativos.length > 0 ? ativos.map(p => `✅ ${p.nome}`).join('\n') : '_Nenhum_') +
-      `\n\nAção atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*`,
-    footer: SEGURANCA_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
-      btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body:
+        `📦 *CENTRAL DE AVISOS*\n\n` +
+        `Marque *um ou mais produtos* na enquete acima e toque em *Votar/Enviar*.\n\n` +
+        `Ativos atualmente (${ativos.length}):\n` +
+        (ativos.length > 0 ? ativos.map(p => `✅ ${p.nome}`).join('\n') : '_Nenhum_') +
+        `\n\nAção atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*`,
+      footer: SEGURANCA_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
+          btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
@@ -200,16 +197,20 @@ async function processarVotoEnquete(sock, msg, userJid) {
     const jid = msg.key.remoteJid;
 
     await sock.sendMessage(jid, {
-      text:
-        `✅ *Produtos marcados (${ativos.length}):*\n\n` +
-        (ativos.length > 0 ? ativos.map(p => `📦 ${p.nome}`).join('\n') : '_Nenhum produto marcado_') +
-        `\n\nEscolha a ação para os produtos marcados:`,
-      footer: SEGURANCA_CONFIG.LOJA_NOME,
-      buttons: [
-        btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
-        btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
-        btnReply('🏠 Menu Principal', 'menu_principal'),
-      ],
+      interactive: {
+        body:
+          `✅ *Produtos marcados (${ativos.length}):*\n\n` +
+          (ativos.length > 0 ? ativos.map(p => `📦 ${p.nome}`).join('\n') : '_Nenhum produto marcado_') +
+          `\n\nEscolha a ação para os produtos marcados:`,
+        footer: SEGURANCA_CONFIG.LOJA_NOME,
+        nativeFlow: {
+          buttons: [
+            btnReply('🔔 Ativar avisos', 'aviso_acao_ativar'),
+            btnReply('🔕 Desativar avisos', 'aviso_acao_desativar'),
+            btnReply('🏠 Menu Principal', 'menu_principal'),
+          ],
+        },
+      },
     });
 
     return true;
@@ -224,12 +225,16 @@ async function salvarAvisos(sock, jid, userJid) {
   salvarAvisosEstoque();
   const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
   await sock.sendMessage(jid, {
-    text: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao || 'ativar'),
-    footer: SEGURANCA_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('📦 Editar Avisos', 'menu_aviso_estoque'),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao || 'ativar'),
+      footer: SEGURANCA_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('📦 Editar Avisos', 'menu_aviso_estoque'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
