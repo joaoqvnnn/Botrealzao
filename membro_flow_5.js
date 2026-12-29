@@ -2,13 +2,19 @@
 const ASSOCIADOS_CONFIG = {
   LOJA_NOME: 'DOGUINHA STORE',
   LINK_BASE: 'https://wa.me/',
-  NUMERO_BOT: process.env.OWNER_WHATSAPP_NUMBER || '554499564227',
+  NUMERO_BOT: process.env.OWNER_WHATSAPP_NUMBER || '5544999564227',
   TEXTO_CONVITE: 'Olha essa loja incrível:',
   SUPORTE_LINK: process.env.SUPORTE_LINK || 'https://t.me/seu_suporte',
   SUPORTE_TIPO: 'WhatsApp',
   MIN_COMISSAO_CONVERSAO: 100,
-  MSG_AREA_ASSOCIADOS: (link, comissoes) =>
-    `🤝 *ÁREA DE ASSOCIADOS*\n\n🔗 Seu link exclusivo:\n${link}\n\n💰 Comissões disponíveis: R$ ${(comissoes / 100).toFixed(2).replace('.', ',')}\n\nCompartilhe seu link e acumule comissões através das compras realizadas pelos seus indicados!`,
+
+  // Texto sem repetir o link cru para não ficar "suando" o código duas vezes
+  MSG_AREA_ASSOCIADOS: (comissoes) =>
+    `🤝 *ÁREA DE ASSOCIADOS*\n\n` +
+    `🔗 Seu link exclusivo está pronto!\nToque em *📋 Copiar Link de Indicação* abaixo para copiar.\n\n` +
+    `💰 Comissões disponíveis: R$ ${(comissoes / 100).toFixed(2).replace('.', ',')}\n\n` +
+    `Compartilhe seu link e acumule comissões através das compras realizadas pelos seus indicados!`,
+
   MSG_SEM_COMISSAO: `💵 *Você não possui comissões disponíveis para conversão.*`,
   MSG_COMISSAO_INSUFICIENTE: (min) =>
     `⚠️ *Comissão insuficiente.*\n\nVocê precisa de pelo menos R$ ${(min / 100).toFixed(2).replace('.', ',')} em comissões para converter.`,
@@ -24,17 +30,20 @@ const ASSOCIADOS_CONFIG = {
 const estadosAssociados = new Map();
 
 function btnReply(text, id) {
-  return { type: 'quick_reply', text, id };
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
 
 function btnUrl(text, url) {
-  return { type: 'cta_url', text, url };
+  const params = JSON.stringify({ display_text: text, url, merchant_url: url });
+  return { type: 'cta_url', name: 'cta_url', text, url, buttonParamsJson: params, paramsJson: params };
 }
 
 function btnCopy(text, code) {
   const params = JSON.stringify({ display_text: text, copy_code: code });
   return {
     type: 'cta_copy',
+    name: 'cta_copy',
     text,
     code,
     copy_code: code,
@@ -51,17 +60,13 @@ function gerarLinkIndicacao(usuario) {
   return `${ASSOCIADOS_CONFIG.LINK_BASE}${ASSOCIADOS_CONFIG.NUMERO_BOT}?text=${textoConvite}`;
 }
 
-function obterComissoes(usuario) {
-  return usuario.comissoes || 0;
-}
-
 async function enviarAreaAssociados(sock, jid, userJid, usuario) {
   const link = gerarLinkIndicacao(usuario);
-  const comissoes = obterComissoes(usuario);
+  const comissoes = usuario.comissoes || 0;
 
   await sock.sendMessage(jid, {
     interactive: {
-      body: ASSOCIADOS_CONFIG.MSG_AREA_ASSOCIADOS(link, comissoes),
+      body: ASSOCIADOS_CONFIG.MSG_AREA_ASSOCIADOS(comissoes),
       footer: ASSOCIADOS_CONFIG.LOJA_NOME,
       nativeFlow: {
         buttons: [
@@ -75,7 +80,7 @@ async function enviarAreaAssociados(sock, jid, userJid, usuario) {
 }
 
 async function iniciarConversaoComissao(sock, jid, userJid, usuario) {
-  const comissoes = obterComissoes(usuario);
+  const comissoes = usuario.comissoes || 0;
   if (comissoes <= 0) {
     return sock.sendMessage(jid, {
       interactive: {
@@ -179,7 +184,6 @@ async function processarFluxoAssociados(sock, jid, userJid, buttonId, textoReceb
     if (buttonId === 'menu_principal') return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
   } catch (error) {
     console.error('[FLOW5] Erro:', error);
-    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
