@@ -104,24 +104,19 @@ function parseValor(texto) {
   return Math.round(numero * 100);
 }
 
-// Botões estilo Instagram (buttonsMessage -> botões embaixo, sem bloco "Código:" em cima)
-function btnCopy(text, code) {
-  return {
-    buttonId: `copy_${Date.now()}`,
-    buttonText: { displayText: text },
-    type: 1,
-    nativeFlowInfo: {
-      name: 'cta_copy',
-      paramsJson: JSON.stringify({ display_text: text, copy_code: code }),
-    },
-  };
+function btnReply(text, id) {
+  return { type: 'quick_reply', text, id };
 }
 
-function btnReply(text, id) {
+function btnCopy(text, code) {
+  const params = JSON.stringify({ display_text: text, copy_code: code });
   return {
-    buttonId: id,
-    buttonText: { displayText: text },
-    type: 1,
+    type: 'cta_copy',
+    text,
+    code,
+    copy_code: code,
+    buttonParamsJson: params,
+    paramsJson: params,
   };
 }
 
@@ -137,21 +132,28 @@ async function enviarMenuPix(sock, jid) {
   botoes.push(btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'));
 
   await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_MENU_PIX,
-    footer: PIX_CONFIG.PIX_NOME,
-    buttons: botoes,
+    interactive: {
+      body: PIX_CONFIG.MSG_MENU_PIX,
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: { buttons: botoes },
+    },
   });
 }
 
+// Pagamento pendente em UMA única mensagem com copiar + Menu PIX + Menu Principal
 async function enviarPagamentoPendente(sock, jid, pendente) {
   await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor),
-    footer: PIX_CONFIG.PIX_NOME,
-    buttons: [
-      btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
-      btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
-      btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
-    ],
+    interactive: {
+      body: PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor),
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: {
+        buttons: [
+          btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
+          btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
+          btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
@@ -191,13 +193,15 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
-  // Botão copiar código embaixo (sem mostrar "Código:")
+  // Botão Copiar código
   await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_CODIGO_PRONTO,
-    footer: PIX_CONFIG.PIX_NOME,
-    buttons: [
-      btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pixCode),
-    ],
+    interactive: {
+      body: PIX_CONFIG.MSG_CODIGO_PRONTO,
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: {
+        buttons: [btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pixCode)],
+      },
+    },
   });
 
   const pagamento = { id: idPagamento, valor, pixCode, expiraEm: vencimento.getTime(), criadoEm: agora.getTime() };
@@ -212,17 +216,21 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
 
 async function enviarPedirValor(sock, jid) {
   await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
-    footer: PIX_CONFIG.PIX_NOME,
-    buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')],
+    interactive: {
+      body: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')] },
+    },
   });
 }
 
 async function enviarCancelado(sock, jid) {
   await sock.sendMessage(jid, {
-    text: PIX_CONFIG.MSG_CANCELADO,
-    footer: PIX_CONFIG.PIX_NOME,
-    buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
+    interactive: {
+      body: PIX_CONFIG.MSG_CANCELADO,
+      footer: PIX_CONFIG.PIX_NOME,
+      nativeFlow: { buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')] },
+    },
   });
 }
 
