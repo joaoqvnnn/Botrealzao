@@ -23,31 +23,23 @@ const ASSOCIADOS_CONFIG = {
 
 const estadosAssociados = new Map();
 
-function btnCopy(text, code) {
-  return {
-    buttonId: `copy_${Date.now()}`,
-    buttonText: { displayText: text },
-    type: 1,
-    nativeFlowInfo: {
-      name: 'cta_copy',
-      paramsJson: JSON.stringify({ display_text: text, copy_code: code }),
-    },
-  };
-}
-
 function btnReply(text, id) {
-  return { buttonId: id, buttonText: { displayText: text }, type: 1 };
+  return { type: 'quick_reply', text, id };
 }
 
 function btnUrl(text, url) {
+  return { type: 'cta_url', text, url };
+}
+
+function btnCopy(text, code) {
+  const params = JSON.stringify({ display_text: text, copy_code: code });
   return {
-    buttonId: `url_${Date.now()}`,
-    buttonText: { displayText: text },
-    type: 2,
-    nativeFlowInfo: {
-      name: 'cta_url',
-      paramsJson: JSON.stringify({ display_text: text, url, merchant_url: url }),
-    },
+    type: 'cta_copy',
+    text,
+    code,
+    copy_code: code,
+    buttonParamsJson: params,
+    paramsJson: params,
   };
 }
 
@@ -68,13 +60,17 @@ async function enviarAreaAssociados(sock, jid, userJid, usuario) {
   const comissoes = obterComissoes(usuario);
 
   await sock.sendMessage(jid, {
-    text: ASSOCIADOS_CONFIG.MSG_AREA_ASSOCIADOS(link, comissoes),
-    footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-    buttons: [
-      btnCopy('📋 Copiar Link de Indicação', link),
-      btnReply('💵 Converter Comissão', 'associados_converter_comissao'),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body: ASSOCIADOS_CONFIG.MSG_AREA_ASSOCIADOS(link, comissoes),
+      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnCopy('📋 Copiar Link de Indicação', link),
+          btnReply('💵 Converter Comissão', 'associados_converter_comissao'),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
@@ -82,16 +78,20 @@ async function iniciarConversaoComissao(sock, jid, userJid, usuario) {
   const comissoes = obterComissoes(usuario);
   if (comissoes <= 0) {
     return sock.sendMessage(jid, {
-      text: ASSOCIADOS_CONFIG.MSG_SEM_COMISSAO,
-      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-      buttons: [btnReply('🏠 Menu Principal', 'menu_principal')],
+      interactive: {
+        body: ASSOCIADOS_CONFIG.MSG_SEM_COMISSAO,
+        footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+        nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal')] },
+      },
     });
   }
   if (comissoes < ASSOCIADOS_CONFIG.MIN_COMISSAO_CONVERSAO) {
     return sock.sendMessage(jid, {
-      text: ASSOCIADOS_CONFIG.MSG_COMISSAO_INSUFICIENTE(ASSOCIADOS_CONFIG.MIN_COMISSAO_CONVERSAO),
-      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-      buttons: [btnReply('🏠 Menu Principal', 'menu_principal')],
+      interactive: {
+        body: ASSOCIADOS_CONFIG.MSG_COMISSAO_INSUFICIENTE(ASSOCIADOS_CONFIG.MIN_COMISSAO_CONVERSAO),
+        footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+        nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal')] },
+      },
     });
   }
   const estado = estadosAssociados.get(userJid) || {};
@@ -100,12 +100,16 @@ async function iniciarConversaoComissao(sock, jid, userJid, usuario) {
   estadosAssociados.set(userJid, estado);
 
   await sock.sendMessage(jid, {
-    text: ASSOCIADOS_CONFIG.MSG_CONFIRMAR_CONVERSAO(comissoes),
-    footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('✅ Confirmar Conversão', 'associados_confirmar_comissao'),
-      btnReply('❌ Cancelar', 'associados_cancelar_comissao'),
-    ],
+    interactive: {
+      body: ASSOCIADOS_CONFIG.MSG_CONFIRMAR_CONVERSAO(comissoes),
+      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('✅ Confirmar Conversão', 'associados_confirmar_comissao'),
+          btnReply('❌ Cancelar', 'associados_cancelar_comissao'),
+        ],
+      },
+    },
   });
 }
 
@@ -121,12 +125,16 @@ async function confirmarConversaoComissao(sock, jid, userJid, usuario) {
   estadosAssociados.set(userJid, estado);
 
   await sock.sendMessage(jid, {
-    text: ASSOCIADOS_CONFIG.MSG_CONVERSAO_SUCESSO(comissoes, saldoAnterior, usuario.saldo),
-    footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-    buttons: [
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-      btnReply('📋 Minha Conta', 'menu_minha_conta'),
-    ],
+    interactive: {
+      body: ASSOCIADOS_CONFIG.MSG_CONVERSAO_SUCESSO(comissoes, saldoAnterior, usuario.saldo),
+      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+          btnReply('📋 Minha Conta', 'menu_minha_conta'),
+        ],
+      },
+    },
   });
 }
 
@@ -138,20 +146,26 @@ async function cancelarConversaoComissao(sock, jid, userJid) {
     estadosAssociados.set(userJid, estado);
   }
   await sock.sendMessage(jid, {
-    text: ASSOCIADOS_CONFIG.MSG_CONVERSAO_CANCELADA,
-    footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-    buttons: [btnReply('🏠 Menu Principal', 'menu_principal')],
+    interactive: {
+      body: ASSOCIADOS_CONFIG.MSG_CONVERSAO_CANCELADA,
+      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+      nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal')] },
+    },
   });
 }
 
 async function enviarContatoSuporte(sock, jid) {
   await sock.sendMessage(jid, {
-    text: ASSOCIADOS_CONFIG.MSG_SUPORTE,
-    footer: ASSOCIADOS_CONFIG.LOJA_NOME,
-    buttons: [
-      btnUrl(ASSOCIADOS_CONFIG.MSG_SUPORTE_BOTAO(ASSOCIADOS_CONFIG.SUPORTE_TIPO), ASSOCIADOS_CONFIG.SUPORTE_LINK),
-      btnReply('🏠 Menu Principal', 'menu_principal'),
-    ],
+    interactive: {
+      body: ASSOCIADOS_CONFIG.MSG_SUPORTE,
+      footer: ASSOCIADOS_CONFIG.LOJA_NOME,
+      nativeFlow: {
+        buttons: [
+          btnUrl(ASSOCIADOS_CONFIG.MSG_SUPORTE_BOTAO(ASSOCIADOS_CONFIG.SUPORTE_TIPO), ASSOCIADOS_CONFIG.SUPORTE_LINK),
+          btnReply('🏠 Menu Principal', 'menu_principal'),
+        ],
+      },
+    },
   });
 }
 
