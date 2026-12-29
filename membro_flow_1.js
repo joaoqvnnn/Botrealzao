@@ -1,5 +1,11 @@
 // membro_flow_1.js
-// PONTO DE ENTRADA PRINCIPAL DO BOT
+// ============================================================================
+// FLUXO 1 - PONTO DE ENTRADA PRINCIPAL DO BOT
+// Correção IPv4 Telegram + retry seguro + fluxos 2-6
+// ============================================================================
+
+const dns = require('dns');
+dns.setDefaultResultOrder('ipv4first'); // Força IPv4 antes de qualquer conexão
 
 const {
   default: makeWASocket,
@@ -13,29 +19,42 @@ const {
 const { Telegraf } = require('telegraf');
 const pino = require('pino');
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
+// ---------- IMPORTAÇÃO DOS FLUXOS ----------
 const flow2 = require('./membro_flow_2');
 const flow3 = require('./membro_flow_3');
 const flow4 = require('./membro_flow_4');
 const flow5 = require('./membro_flow_5');
 const flow6 = require('./membro_flow_6');
 
+// ============================================================================
+// VARIÁVEIS DE AMBIENTE
+// ============================================================================
 const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info_baileys';
 const USE_PAIRING_CODE = process.env.USE_PAIRING_CODE === 'true';
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN || '';
 const OWNER_TELEGRAM_ID = process.env.OWNER_TELEGRAM_ID || '';
 const OWNER_WHATSAPP_NUMBER = process.env.OWNER_WHATSAPP_NUMBER || '';
 const PORT = parseInt(process.env.PORT || '3000', 10);
+
 const CONFIG_FILE = path.join(AUTH_FOLDER, 'config_links.json');
 
+// ============================================================================
+// CONFIGURAÇÕES GLOBAIS
+// ============================================================================
 const CONFIG = {
   CANAL_JID: process.env.CANAL_JID || '',
   GRUPO_JID: process.env.GRUPO_JID || '',
   CANAL_LINK: process.env.CANAL_LINK || '',
   GRUPO_LINK: process.env.GRUPO_LINK || '',
   CANAL_MODO: process.env.CANAL_MODO || 'auto',
+
+  FLOW_AVISO_ID: process.env.FLOW_AVISO_ID || '',
+  FLOW_BANNER_URL: process.env.FLOW_BANNER_URL || '',
+
   LOJA_NOME: 'DOGUINHA STORE',
   RECONNECT_DELAY_MS: 5000,
   PARTICIPACAO_CHECK_MS: 5 * 60 * 1000,
@@ -64,6 +83,7 @@ const CONFIG = {
     `⚠️ Reembolso somente em saldo no bot.`,
 
   MSG_ERRO_GENERICO: `⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.`,
+  MSG_LINKS_NAO_CONFIGURADOS: `⚠️ O administrador ainda não configurou o Canal e o Grupo. Tente novamente mais tarde.`,
 
   BOTOES_MENU: [
     { text: '💸 Adicionar Saldo', id: 'menu_adicionar_saldo' },
@@ -75,14 +95,30 @@ const CONFIG = {
   ],
 };
 
+// ============================================================================
+// PERSISTÊNCIA
+// ============================================================================
+
 function carregarConfigLinks() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-      Object.assign(CONFIG, data);
+      if (data.CANAL_LINK) CONFIG.CANAL_LINK = data.CANAL_LINK;
+      if (data.GRUPO_LINK) CONFIG.GRUPO_LINK = data.GRUPO_LINK;
+      if (data.CANAL_JID) CONFIG.CANAL_JID = data.CANAL_JID;
+      if (data.GRUPO_JID) CONFIG.GRUPO_JID = data.GRUPO_JID;
+      if (data.CANAL_MODO) CONFIG.CANAL_MODO = data.CANAL_MODO;
+      if (data.FLOW_AVISO_ID) CONFIG.FLOW_AVISO_ID = data.FLOW_AVISO_ID;
+      if (data.FLOW_BANNER_URL) CONFIG.FLOW_BANNER_URL = data.FLOW_BANNER_URL;
+
+      if (flow6?.SEGURANCA_CONFIG) {
+        if (CONFIG.FLOW_AVISO_ID) flow6.SEGURANCA_CONFIG.FLOW_AVISO_ID = CONFIG.FLOW_AVISO_ID;
+        if (CONFIG.FLOW_BANNER_URL) flow6.SEGURANCA_CONFIG.FLOW_BANNER_URL = CONFIG.FLOW_BANNER_URL;
+      }
+      console.log('[CONFIG] Configurações carregadas.');
     }
   } catch (e) {
-    console.warn('[CONFIG] Erro ao carregar:', e.message);
+    console.warn('[CONFIG] Erro ao carregar config_links.json:', e.message);
   }
 }
 
@@ -90,17 +126,40 @@ function salvarConfigLinks() {
   try {
     const dir = path.dirname(CONFIG_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(CONFIG, null, 2));
+    fs.writeFileSync(
+      CONFIG_FILE,
+      JSON.stringify(
+        {
+          CANAL_LINK: CONFIG.CANAL_LINK,
+          GRUPO_LINK: CONFIG.GRUPO_LINK,
+          CANAL_JID: CONFIG.CANAL_JID,
+          GRUPO_JID: CONFIG.GRUPO_JID,
+          CANAL_MODO: CONFIG.CANAL_MODO,
+          FLOW_AVISO_ID: CONFIG.FLOW_AVISO_ID,
+          FLOW_BANNER_URL: CONFIG.FLOW_BANNER_URL,
+        },
+        null,
+        2
+      )
+    );
   } catch (e) {
-    console.warn('[CONFIG] Erro ao salvar:', e.message);
+    console.warn('[CONFIG] Erro ao salvar config_links.json:', e.message);
   }
 }
 
+// ============================================================================
+// ESTADO EM MEMÓRIA
+// ============================================================================
 const usuarios = new Map();
 const usuariosPorNumero = new Map();
 
 let sockGlobal = null;
 let tgBot = null;
+let tgBotIniciando = false;
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
 
 function obterUsuario(userJid, pushName = 'Usuário') {
   const numero = (userJid || '').split('@')[0];
@@ -109,7 +168,7 @@ function obterUsuario(userJid, pushName = 'Usuário') {
       verificado: false,
       nome: pushName,
       numero,
-      saldo: 100, // saldo inicial de teste (R$ 1,00)
+      saldo: 100, // R$ 1,00 inicial de teste (ajuste para 0 em produção)
       bonus: 0,
       comissoes: 0,
       cargo: 'Cliente',
@@ -125,40 +184,54 @@ function obterUsuario(userJid, pushName = 'Usuário') {
 function extrairIdentidadesMensagem(msg) {
   const ids = new Set();
   const numeros = new Set();
+
   const candidatos = [
     msg.key?.remoteJid,
     msg.key?.remoteJidAlt,
     msg.key?.participant,
     msg.key?.participantAlt,
     msg.key?.senderPn,
+    msg.message?.extendedTextMessage?.contextInfo?.participant,
   ].filter(Boolean);
 
   for (const c of candidatos) {
     try {
-      ids.add(jidNormalizedUser(c));
+      const norm = jidNormalizedUser(c);
+      ids.add(norm);
       const parte = (c.split('@')[0] || '').split(':')[0];
       if (/^\d{8,15}$/.test(parte)) numeros.add(parte);
     } catch (_) {}
   }
+
   return { ids: Array.from(ids), numeros: Array.from(numeros) };
 }
 
 function extrairButtonId(msg) {
   const m = msg.message;
   if (!m) return null;
-  if (m.buttonsResponseMessage?.selectedButtonId) return m.buttonsResponseMessage.selectedButtonId;
-  if (m.listResponseMessage?.singleSelectReply?.selectedRowId) return m.listResponseMessage.singleSelectReply.selectedRowId;
-  if (m.templateButtonReplyMessage?.selectedId) return m.templateButtonReplyMessage.selectedId;
+
+  if (m.buttonsResponseMessage?.selectedButtonId) {
+    return m.buttonsResponseMessage.selectedButtonId;
+  }
+  if (m.listResponseMessage?.singleSelectReply?.selectedRowId) {
+    return m.listResponseMessage.singleSelectReply.selectedRowId;
+  }
+  if (m.templateButtonReplyMessage?.selectedId) {
+    return m.templateButtonReplyMessage.selectedId;
+  }
 
   const paramsJson =
     m.nativeFlowResponseMessage?.paramsJson ||
-    m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+    m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson ||
+    m.interactiveResponseMessage?.nativeFlowMessage?.buttonsResponseMessage?.paramsJson;
 
   if (paramsJson) {
     try {
       const p = JSON.parse(paramsJson);
-      return p.id || p.selected_id || p.selectedId || p.buttonId || p.row_id || null;
-    } catch (_) {}
+      return p.id || p.selected_id || p.selectedId || p.buttonId || p.row_id || p.selected_row_id || null;
+    } catch (_) {
+      return null;
+    }
   }
   return null;
 }
@@ -190,46 +263,164 @@ function extrairCodigoDoLink(link, tipo) {
 
 async function resolverJidGrupo(sock, link) {
   const codigo = extrairCodigoDoLink(link, 'grupo');
-  if (!codigo) throw new Error('Link de grupo inválido.');
+  if (!codigo) throw new Error('Link de grupo inválido. Use https://chat.whatsapp.com/...');
   const info = await sock.groupGetInviteInfo(codigo);
+  if (!info?.id) throw new Error('Não foi possível obter o JID do grupo.');
   return info.id;
 }
 
+async function resolverJidCanal(sock, link) {
+  const codigo = extrairCodigoDoLink(link, 'canal');
+  if (!codigo) throw new Error('Link de canal inválido. Use https://whatsapp.com/channel/...');
+
+  if (typeof sock.newsletterMetadata === 'function') {
+    try {
+      const meta = await sock.newsletterMetadata('invite', codigo);
+      if (meta?.id) return meta.id;
+    } catch (_) {}
+
+    try {
+      const meta = await sock.newsletterMetadata('invite', link);
+      if (meta?.id) return meta.id;
+    } catch (_) {}
+  }
+
+  throw new Error(
+    'Não foi possível resolver o JID do canal pelo link.\n' +
+    'Use /setcanaljid <JID> (ex: 1203630xxxx@newsletter).'
+  );
+}
+
+// ============================================================================
+// VERIFICAÇÃO DE PARTICIPAÇÃO
+// ============================================================================
+
+function montarConjuntosUsuario(identidades) {
+  const ids = new Set();
+  const nums = new Set();
+
+  const listaIds = Array.isArray(identidades?.ids) ? identidades.ids : [];
+  const listaNums = Array.isArray(identidades?.numeros) ? identidades.numeros : [];
+
+  for (const i of listaIds) {
+    try { ids.add(jidNormalizedUser(i)); } catch (_) {}
+    const p = (i.split('@')[0] || '').split(':')[0];
+    if (/^\d{8,15}$/.test(p)) nums.add(p);
+  }
+  for (const n of listaNums) nums.add(String(n).replace(/\D/g, ''));
+
+  return { ids, nums };
+}
+
+function participanteCorresponde(participante, alvo) {
+  const candidatos = [
+    participante?.id,
+    participante?.phoneNumber,
+    participante?.lid,
+    participante?.jid,
+  ].filter(Boolean);
+
+  for (const c of candidatos) {
+    let norm;
+    try { norm = jidNormalizedUser(c); } catch (_) { norm = c; }
+    if (alvo.ids.has(norm)) return true;
+    const parte = (String(c).split('@')[0] || '').split(':')[0];
+    if (/^\d{8,15}$/.test(parte) && alvo.nums.has(parte)) return true;
+  }
+  return false;
+}
+
 async function verificarParticipacao(sock, identidades) {
-  const alvoIds = new Set((identidades.ids || []).map(jidNormalizedUser));
-  const alvoNums = new Set(identidades.numeros || []);
+  const alvo = montarConjuntosUsuario(
+    typeof identidades === 'string'
+      ? { ids: [identidades], numeros: [] }
+      : identidades
+  );
 
   const debug = {};
   let noGrupo = false;
   let noCanal = false;
 
+  // ---------- 1. GRUPO ----------
   if (CONFIG.GRUPO_JID) {
     try {
       const grupos = await sock.groupFetchAllParticipating();
+      debug.totalGruposBot = Object.keys(grupos || {}).length;
+      debug.grupoJidConfigurado = CONFIG.GRUPO_JID;
+
       const metadata = grupos[CONFIG.GRUPO_JID];
-      if (metadata) {
+      if (!metadata) {
+        debug.erroGrupo = 'Bot não está no grupo configurado (ou JID errado).';
+      } else {
         const participantes = metadata.participants || [];
-        noGrupo = participantes.some(p => {
-          const cands = [p.id, p.phoneNumber, p.lid].filter(Boolean);
-          return cands.some(c => {
-            try { if (alvoIds.has(jidNormalizedUser(c))) return true; } catch (_) {}
-            const parte = (String(c).split('@')[0] || '').split(':')[0];
-            return alvoNums.has(parte);
-          });
-        });
+        debug.totalMembrosGrupo = participantes.length;
+        noGrupo = participantes.some(p => participanteCorresponde(p, alvo));
         debug.usuarioNoGrupo = noGrupo;
       }
-    } catch (e) { debug.erroGrupo = e.message; }
+    } catch (e) {
+      debug.erroGrupo = e.message;
+    }
+  } else {
+    debug.erroGrupo = 'GRUPO_JID não configurado.';
   }
 
-  // Canal em modo auto (compatível com Baileys sem newsletterFollowers)
-  if (CONFIG.CANAL_MODO === 'liberado' || CONFIG.CANAL_MODO === 'auto') {
+  // ---------- 2. CANAL ----------
+  if (CONFIG.CANAL_MODO === 'liberado') {
     noCanal = true;
-    debug.canalCheck = `fallback_${CONFIG.CANAL_MODO}`;
+    debug.canalCheck = 'modo_liberado';
+  } else if (CONFIG.CANAL_JID) {
+    if (typeof sock.newsletterFollowers === 'function') {
+      try {
+        const res = await sock.newsletterFollowers(CONFIG.CANAL_JID);
+        const followersList = res?.followers || res || [];
+        debug.canalFollowersCount = Array.isArray(followersList) ? followersList.length : 0;
+
+        if (Array.isArray(followersList) && followersList.length > 0) {
+          noCanal = followersList.some(f => {
+            const cand = [f?.jid, f?.id, f?.phoneNumber, f?.lid].filter(Boolean);
+            for (const c of cand) {
+              try { if (alvo.ids.has(jidNormalizedUser(c))) return true; } catch (_) {}
+              const parte = (String(c).split('@')[0] || '').split(':')[0];
+              if (/^\d{8,15}$/.test(parte) && alvo.nums.has(parte)) return true;
+            }
+            return false;
+          });
+          debug.canalCheck = 'newsletterFollowers';
+        } else {
+          debug.erroFollowers = 'Lista de seguidores vazia.';
+        }
+      } catch (e) {
+        debug.erroFollowers = e.message;
+      }
+    } else {
+      debug.erroFollowers = 'newsletterFollowers indisponível nesta versão do Baileys.';
+    }
+
+    if (!noCanal && CONFIG.CANAL_MODO === 'auto') {
+      noCanal = true;
+      debug.canalCheck = 'fallback_auto';
+      debug.aviso = 'Fallback auto ativo (Baileys sem suporte a newsletterFollowers).';
+    }
+
+    if (!noCanal && CONFIG.CANAL_MODO === 'strict') {
+      debug.canalModo = 'strict';
+      if (!debug.erroCanal) debug.erroCanal = 'Modo strict: usuário não confirmado no canal.';
+    }
+  } else {
+    if (CONFIG.CANAL_MODO === 'auto' || CONFIG.CANAL_MODO === 'liberado') {
+      noCanal = true;
+      debug.canalCheck = 'sem_jid_fallback_auto';
+    } else {
+      debug.erroCanal = 'CANAL_JID não configurado.';
+    }
   }
 
   return { noCanal, noGrupo, debug };
 }
+
+// ============================================================================
+// HELPERS DE BOTÃO (Baileys 7.3.0)
+// ============================================================================
 
 function btnReply(text, id) {
   const params = JSON.stringify({ display_text: text, id });
@@ -241,32 +432,36 @@ function btnUrl(text, url) {
   return { type: 'cta_url', name: 'cta_url', text, url, buttonParamsJson: params, paramsJson: params };
 }
 
+function montarBotoesAcesso() {
+  const botoes = [];
+  if (CONFIG.CANAL_LINK) botoes.push(btnUrl('📢 Entrar no Canal', CONFIG.CANAL_LINK));
+  if (CONFIG.GRUPO_LINK) botoes.push(btnUrl('👥 Entrar no Grupo', CONFIG.GRUPO_LINK));
+  botoes.push(btnReply('✅ Verificar Participação', 'verificar_participacao'));
+  return botoes;
+}
+
+// ============================================================================
+// ENVIO DE MENSAGENS
+// ============================================================================
+
 async function enviarAcessoRestrito(sock, jid) {
+  if (!CONFIG.CANAL_LINK && !CONFIG.GRUPO_LINK && !CONFIG.CANAL_JID && !CONFIG.GRUPO_JID) {
+    await sock.sendMessage(jid, { text: CONFIG.MSG_LINKS_NAO_CONFIGURADOS });
+    return;
+  }
   await sock.sendMessage(jid, {
     interactive: {
       body: CONFIG.MSG_ACESSO_RESTRITO,
-      nativeFlow: {
-        buttons: [
-          btnUrl('📢 Entrar no Canal', CONFIG.CANAL_LINK || 'https://whatsapp.com'),
-          btnUrl('👥 Entrar no Grupo', CONFIG.GRUPO_LINK || 'https://chat.whatsapp.com'),
-          btnReply('✅ Verificar Participação', 'verificar_participacao'),
-        ],
-      },
+      nativeFlow: { buttons: montarBotoesAcesso() },
     },
   });
 }
 
-async function enviarNaoInscrito(sock, jid, faltando) {
+async function enviarNaoInscrito(sock, jid, faltando = { canal: true, grupo: true }) {
   await sock.sendMessage(jid, {
     interactive: {
       body: CONFIG.MSG_NAO_INSCRITO(faltando),
-      nativeFlow: {
-        buttons: [
-          btnUrl('📢 Entrar no Canal', CONFIG.CANAL_LINK || 'https://whatsapp.com'),
-          btnUrl('👥 Entrar no Grupo', CONFIG.GRUPO_LINK || 'https://chat.whatsapp.com'),
-          btnReply('✅ Verificar Participação', 'verificar_participacao'),
-        ],
-      },
+      nativeFlow: { buttons: montarBotoesAcesso() },
     },
   });
 }
@@ -283,78 +478,162 @@ async function enviarMenuPrincipal(sock, jid, usuario) {
   });
 }
 
+// ============================================================================
+// ROTEADOR
+// ============================================================================
+
 async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msgKey, usuario) {
+  // Verificar participação
   if (buttonId === 'verificar_participacao') {
     const { noCanal, noGrupo, debug } = await verificarParticipacao(sock, identidades);
+    console.log('[PARTICIPAÇÃO]', { userJid, noCanal, noGrupo, debug });
+
     if (noCanal && noGrupo) {
       usuario.verificado = true;
-      flow6.participacaoEstado.set(userJid, { verificado: true, ultimaVerificacao: Date.now() });
+      flow6.participacaoEstado.set(userJid, {
+        verificado: true,
+        ultimaVerificacao: Date.now(),
+      });
       await enviarMenuPrincipal(sock, jid, usuario);
     } else {
       await enviarNaoInscrito(sock, jid, { canal: !noCanal, grupo: !noGrupo });
+
+      if (tgBot && OWNER_TELEGRAM_ID) {
+        tgBot.telegram
+          .sendMessage(
+            OWNER_TELEGRAM_ID,
+            `🔎 *Verificação falhou*\nUsuário: ${usuario.numero}\nCanal OK: ${noCanal ? '✅' : '❌'}\nGrupo OK: ${noGrupo ? '✅' : '❌'}\n\n\`${JSON.stringify(debug, null, 2).slice(0, 2500)}\``,
+            { parse_mode: 'Markdown' }
+          )
+          .catch(() => {});
+      }
     }
     return;
   }
 
-  if (buttonId === 'menu_principal') return enviarMenuPrincipal(sock, jid, usuario);
+  // Menu principal
+  if (buttonId === 'menu_principal') {
+    return enviarMenuPrincipal(sock, jid, usuario);
+  }
 
-  if (buttonId === 'menu_adicionar_saldo' || (buttonId && buttonId.startsWith('pix_')) || buttonId === 'menu_pix') {
+  // Fluxo 2: PIX / Adicionar Saldo
+  if (
+    buttonId === 'menu_adicionar_saldo' ||
+    (buttonId && buttonId.startsWith('pix_')) ||
+    buttonId === 'menu_pix'
+  ) {
     return flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey);
   }
   if (!buttonId && texto && flow2.estadosUsuario?.get?.(userJid)?.aguardandoValor) {
     return flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, null, texto, msgKey);
   }
 
-  if (buttonId === 'menu_assinaturas' || (buttonId && buttonId.startsWith('premium_'))) {
+  // Fluxo 3: Assinaturas Premium
+  if (
+    buttonId === 'menu_assinaturas' ||
+    (buttonId && buttonId.startsWith('premium_'))
+  ) {
     return flow3.processarFluxoPremium(sock, jid, userJid, buttonId, texto, usuario);
   }
-  if (!buttonId && texto && flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo && /^\d{6}$/.test(texto.trim())) {
+  if (
+    !buttonId && texto &&
+    flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo &&
+    /^\d{6}$/.test(texto.trim())
+  ) {
     return flow3.processarFluxoPremium(sock, jid, userJid, null, texto, usuario);
   }
 
-  if (buttonId === 'menu_minha_conta' || (buttonId && buttonId.startsWith('conta_'))) {
+  // Fluxo 4: Minha Conta / Compras / Bônus
+  if (
+    buttonId === 'menu_minha_conta' ||
+    (buttonId && buttonId.startsWith('conta_'))
+  ) {
     return flow4.processarFluxoConta(sock, jid, userJid, buttonId, texto, usuario);
   }
   if (!buttonId && texto && flow4.estadosBonus?.get?.(userJid)?.aguardandoValorBonus) {
     return flow4.processarFluxoConta(sock, jid, userJid, null, texto, usuario);
   }
 
-  if (buttonId === 'menu_associados' || buttonId === 'menu_suporte' || (buttonId && buttonId.startsWith('associados_'))) {
+  // Fluxo 5: Associados / Suporte
+  if (
+    buttonId === 'menu_associados' ||
+    buttonId === 'menu_suporte' ||
+    (buttonId && buttonId.startsWith('associados_'))
+  ) {
     return flow5.processarFluxoAssociados(sock, jid, userJid, buttonId, texto, usuario);
   }
 
-  if (buttonId === 'menu_aviso_estoque' || (buttonId && buttonId.startsWith('aviso_'))) {
+  // Fluxo 6: Aviso de Estoque / Segurança
+  if (
+    buttonId === 'menu_aviso_estoque' ||
+    (buttonId && buttonId.startsWith('aviso_'))
+  ) {
     return flow6.processarFluxoSeguranca(sock, jid, userJid, buttonId, texto, usuario);
   }
 
-  if (!buttonId && texto) return enviarMenuPrincipal(sock, jid, usuario);
-
+  // Fallbacks
+  if (!buttonId && texto) {
+    return enviarMenuPrincipal(sock, jid, usuario);
+  }
   if (buttonId) {
-    await enviarMenuPrincipal(sock, jid, usuario);
+    await sock.sendMessage(jid, {
+      text: '⚠️ Opção não reconhecida. Retornando ao menu...',
+    });
+    return enviarMenuPrincipal(sock, jid, usuario);
   }
 }
+
+// ============================================================================
+// HANDLER DE MENSAGENS WHATSAPP
+// ============================================================================
 
 async function processarMensagem(sock, msg) {
   try {
     if (!msg.message || msg.key.fromMe) return;
 
     const jid = msg.key.remoteJid;
-    if (!jid || isJidGroup(jid) || isJidNewsletter(jid)) return;
+    if (!jid) return;
+    if (isJidGroup(jid) || isJidNewsletter(jid)) return;
 
     const identidades = extrairIdentidadesMensagem(msg);
     const userJid = identidades.ids[0] || jidNormalizedUser(jid);
-    const usuario = obterUsuario(userJid, msg.pushName || 'Usuário');
 
+    const pushName = msg.pushName || 'Usuário';
+    const usuario = obterUsuario(userJid, pushName);
     if (msg.pushName) usuario.nome = msg.pushName;
-    identidades.ids.forEach(id => usuario.identidades.add(id));
-    identidades.numeros.forEach(n => usuariosPorNumero.set(n, userJid));
 
+    for (const id of identidades.ids) usuario.identidades.add(id);
+    for (const n of identidades.numeros) usuariosPorNumero.set(n, userJid);
+
+    // 1. Rate limit
     const { bloqueado, tempoRestante } = flow6.verificarRateLimit(userJid);
-    if (bloqueado) return flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
+    if (bloqueado) {
+      return flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
+    }
+
+    // 2. Verificação contínua de participação
+    if (usuario.verificado) {
+      const estadoPart = flow6.participacaoEstado.get(userJid);
+      const agora = Date.now();
+      if (!estadoPart || agora - estadoPart.ultimaVerificacao > CONFIG.PARTICIPACAO_CHECK_MS) {
+        const { noCanal, noGrupo } = await verificarParticipacao(sock, identidades);
+        const ok = noCanal && noGrupo;
+        flow6.participacaoEstado.set(userJid, {
+          verificado: ok,
+          ultimaVerificacao: agora,
+        });
+        if (!ok) {
+          usuario.verificado = false;
+          await flow6.revogarAcesso(sock, jid, userJid);
+          return;
+        }
+      }
+    }
 
     const buttonId = extrairButtonId(msg);
     const texto = extrairTexto(msg);
 
+    // 3. Se não verificado
     if (!usuario.verificado) {
       if (buttonId === 'verificar_participacao') {
         await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
@@ -364,6 +643,7 @@ async function processarMensagem(sock, msg) {
       return;
     }
 
+    // 4. Rotear
     await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
   } catch (error) {
     console.error('[PROCESSAR MENSAGEM] Erro:', error);
@@ -373,6 +653,10 @@ async function processarMensagem(sock, msg) {
     } catch (_) {}
   }
 }
+
+// ============================================================================
+// BAILEYS (WHATSAPP)
+// ============================================================================
 
 async function iniciarBot() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
@@ -393,109 +677,380 @@ async function iniciarBot() {
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
+
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
-      if (statusCode !== DisconnectReason.loggedOut) {
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      console.log(`[CONEXÃO] Fechada. Código: ${statusCode}. Reconectar: ${shouldReconnect}`);
+      if (shouldReconnect) {
         setTimeout(() => iniciarBot(), CONFIG.RECONNECT_DELAY_MS);
       }
     } else if (connection === 'open') {
-      console.log(`✅ [CONEXÃO] Conectado como ${sock.user?.name || 'Bot'}`);
+      console.log(`✅ [CONEXÃO] Bot conectado como ${sock.user?.name || 'Bot'} (${sock.user?.id || '?'})`);
       if (tgBot && OWNER_TELEGRAM_ID) {
-        tgBot.telegram.sendMessage(OWNER_TELEGRAM_ID, '✅ *WhatsApp conectado!*', { parse_mode: 'Markdown' }).catch(() => {});
+        tgBot.telegram
+          .sendMessage(OWNER_TELEGRAM_ID, '✅ *WhatsApp conectado com sucesso!*', { parse_mode: 'Markdown' })
+          .catch(() => {});
       }
     }
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
-    for (const msg of messages) await processarMensagem(sock, msg);
+    for (const msg of messages) {
+      await processarMensagem(sock, msg);
+    }
   });
 
   return sock;
 }
 
-async function iniciarTelegramBot() {
-  if (!TELEGRAM_TOKEN) return;
-  tgBot = new Telegraf(TELEGRAM_TOKEN);
+// ============================================================================
+// TELEGRAM (IPv4 + RETRY SEGURO)
+// ============================================================================
+
+const httpsAgentIPv4 = new https.Agent({
+  family: 4,
+  keepAlive: true,
+  keepAliveMsecs: 10000,
+});
+
+async function gerarCodigoPareamento(ctx, numero) {
+  try {
+    if (!sockGlobal) {
+      return ctx.reply('⏳ O socket do WhatsApp ainda não está pronto. Tente novamente em alguns segundos.');
+    }
+    if (sockGlobal.authState?.creds?.registered) {
+      return ctx.reply('✅ Este WhatsApp já está pareado. Não é necessário gerar novo código.');
+    }
+
+    const numeroLimpo = String(numero).replace(/\D/g, '');
+    if (numeroLimpo.length < 10 || numeroLimpo.length > 15) {
+      return ctx.reply('❌ Número inválido. Envie com DDI e DDD, só dígitos (ex: 554499564227).');
+    }
+
+    await ctx.reply(`⏳ Gerando código de pareamento para ${numeroLimpo}...`);
+    const code = await sockGlobal.requestPairingCode(numeroLimpo);
+
+    await ctx.reply(
+      `🔑 *Código de pareamento:*\n\n\`${code}\`\n\n` +
+      `Digite no WhatsApp em:\n*Dispositivos Conectados → Conectar Dispositivo → Conectar com número de telefone*\n\n` +
+      `⏰ O código expira em cerca de 1 minuto.`,
+      { parse_mode: 'Markdown' }
+    );
+  } catch (err) {
+    console.error('[PAIRING] Erro:', err);
+    await ctx.reply(`❌ Erro ao gerar código: ${err.message}`);
+  }
+}
+
+function registrarHandlersTelegram(bot) {
   const isOwner = (ctx) => !OWNER_TELEGRAM_ID || String(ctx.from.id) === String(OWNER_TELEGRAM_ID);
 
-  tgBot.start((ctx) => {
+  bot.start((ctx) => {
     ctx.reply(
       `🤖 *Doguinha Store Bot*\n\n` +
+      `📌 *Comandos:*\n` +
       `• \`/pair 554499564227\` — parear WhatsApp\n` +
-      `• \`/setgrupo <link>\` — configurar grupo\n` +
-      `• \`/setcanaljid <jid@newsletter>\` — configurar canal\n` +
-      `• \`/links\` — ver configurações\n` +
-      `• \`/status\` — status do bot`,
+      `• \`/setgrupo <link>\` — configurar grupo pelo link\n` +
+      `• \`/setgrupojid <jid@g.us>\` — configurar grupo pelo JID\n` +
+      `• \`/setcanal <link>\` — configurar canal pelo link\n` +
+      `• \`/setcanaljid <jid@newsletter>\` — configurar canal pelo JID\n` +
+      `• \`/canalmodo auto|strict|liberado\` — modo de verificação do canal\n` +
+      `• \`/links\` — ver links/JIDs configurados\n` +
+      `• \`/diag 554499564227\` — diagnosticar verificação\n` +
+      `• \`/preview\` — enviar preview no seu WhatsApp\n` +
+      `• \`/status\` — status da conexão\n` +
+      `• \`/myid\` — seu Telegram ID`,
       { parse_mode: 'Markdown' }
     );
   });
 
-  tgBot.hears(/^\/?pair\s*(\d{10,15})$/i, async (ctx) => {
+  bot.hears(/^\/?pair\s*(\d{10,15})$/i, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    await gerarCodigoPareamento(ctx, ctx.match[1]);
+  });
+
+  bot.hears(/^(\d{10,15})$/, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    await gerarCodigoPareamento(ctx, ctx.match[1]);
+  });
+
+  bot.hears(/^\/setgrupo\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const link = ctx.match[1].trim();
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
     try {
-      const numeroLimpo = String(ctx.match[1]).replace(/\D/g, '');
-      const code = await sockGlobal.requestPairingCode(numeroLimpo);
-      await ctx.reply(`🔑 *Código:*\n\n\`${code}\``, { parse_mode: 'Markdown' });
+      await ctx.reply('⏳ Resolvendo link do grupo...');
+      const jid = await resolverJidGrupo(sockGlobal, link);
+      CONFIG.GRUPO_LINK = link;
+      CONFIG.GRUPO_JID = jid;
+      salvarConfigLinks();
+      await ctx.reply(`✅ *Grupo configurado!*\n\n🔗 ${link}\n🆔 \`${jid}\``, { parse_mode: 'Markdown' });
+    } catch (err) {
+      await ctx.reply(`❌ Erro ao configurar grupo: ${err.message}`);
+    }
+  });
+
+  bot.hears(/^\/setgrupojid\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const jid = ctx.match[1].trim();
+    if (!jid.endsWith('@g.us')) return ctx.reply('❌ JID de grupo inválido. Deve terminar com @g.us');
+    CONFIG.GRUPO_JID = jid;
+    salvarConfigLinks();
+    await ctx.reply(`✅ Grupo configurado pelo JID:\n\`${jid}\``, { parse_mode: 'Markdown' });
+  });
+
+  bot.hears(/^\/setcanal\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const link = ctx.match[1].trim();
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    try {
+      await ctx.reply('⏳ Resolvendo link do canal...');
+      const jid = await resolverJidCanal(sockGlobal, link);
+      CONFIG.CANAL_LINK = link;
+      CONFIG.CANAL_JID = jid;
+      salvarConfigLinks();
+      await ctx.reply(`✅ *Canal configurado!*\n\n🔗 ${link}\n🆔 \`${jid}\``, { parse_mode: 'Markdown' });
+    } catch (err) {
+      await ctx.reply(
+        `❌ ${err.message}\n\nUse /setcanaljid <JID> se o Baileys não resolver o link.`
+      );
+    }
+  });
+
+  bot.hears(/^\/setcanaljid\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const jid = ctx.match[1].trim();
+    if (!jid.endsWith('@newsletter')) return ctx.reply('❌ JID inválido. Deve terminar com @newsletter');
+    CONFIG.CANAL_JID = jid;
+    salvarConfigLinks();
+    await ctx.reply(`✅ Canal configurado pelo JID:\n\`${jid}\``, { parse_mode: 'Markdown' });
+  });
+
+  bot.hears(/^\/setflowaviso\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const id = ctx.match[1].trim();
+    CONFIG.FLOW_AVISO_ID = id;
+    if (flow6?.SEGURANCA_CONFIG) flow6.SEGURANCA_CONFIG.FLOW_AVISO_ID = id;
+    salvarConfigLinks();
+    await ctx.reply(`✅ FLOW_AVISO_ID configurado: \`${id}\``, { parse_mode: 'Markdown' });
+  });
+
+  bot.hears(/^\/setbanner\s+(.+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const url = ctx.match[1].trim();
+    CONFIG.FLOW_BANNER_URL = url;
+    if (flow6?.SEGURANCA_CONFIG) flow6.SEGURANCA_CONFIG.FLOW_BANNER_URL = url;
+    salvarConfigLinks();
+    await ctx.reply(`✅ Banner configurado!`);
+  });
+
+  bot.hears(/^\/canalmodo\s+(auto|strict|liberado)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    CONFIG.CANAL_MODO = ctx.match[1].toLowerCase();
+    salvarConfigLinks();
+    await ctx.reply(`✅ Modo de verificação do canal: *${CONFIG.CANAL_MODO}*`, { parse_mode: 'Markdown' });
+  });
+
+  bot.command('links', async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    await ctx.reply(
+      `🔗 *LINKS CONFIGURADOS*\n\n` +
+      `📢 *Canal:*\n${CONFIG.CANAL_LINK || '(sem link)'}\n\`${CONFIG.CANAL_JID || '(sem JID)'}\`\nModo: \`${CONFIG.CANAL_MODO}\`\n\n` +
+      `👥 *Grupo:*\n${CONFIG.GRUPO_LINK || '(sem link)'}\n\`${CONFIG.GRUPO_JID || '(sem JID)'}\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.hears(/^\/diag\s+(\d{10,15})$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    const numero = ctx.match[1].replace(/\D/g, '');
+    const jidPn = `${numero}@s.whatsapp.net`;
+    const userJidSalvo = usuariosPorNumero.get(numero);
+    const identidades = {
+      ids: [jidPn, userJidSalvo].filter(Boolean),
+      numeros: [numero],
+    };
+    const { noCanal, noGrupo, debug } = await verificarParticipacao(sockGlobal, identidades);
+    await ctx.reply(
+      `🔎 *Diagnóstico para ${numero}*\n\n` +
+      `Canal OK: ${noCanal ? '✅' : '❌'}\n` +
+      `Grupo OK: ${noGrupo ? '✅' : '❌'}\n\n` +
+      `\`\`\`json\n${JSON.stringify(debug, null, 2).slice(0, 3500)}\n\`\`\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.command('preview', async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    if (!OWNER_WHATSAPP_NUMBER) return ctx.reply('❌ Configure OWNER_WHATSAPP_NUMBER no Render.');
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    try {
+      const jidDono = `${OWNER_WHATSAPP_NUMBER.replace(/\D/g, '')}@s.whatsapp.net`;
+      await enviarAcessoRestrito(sockGlobal, jidDono);
+      await ctx.reply('✅ Preview enviado no seu WhatsApp!');
     } catch (err) {
       await ctx.reply(`❌ Erro: ${err.message}`);
     }
   });
 
-  tgBot.hears(/^\/setgrupo\s+(.+)$/i, async (ctx) => {
-    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
-    try {
-      const link = ctx.match[1].trim();
-      const jid = await resolverJidGrupo(sockGlobal, link);
-      CONFIG.GRUPO_LINK = link;
-      CONFIG.GRUPO_JID = jid;
-      salvarConfigLinks();
-      await ctx.reply(`✅ Grupo configurado!\n\`${jid}\``, { parse_mode: 'Markdown' });
-    } catch (e) { await ctx.reply(`❌ ${e.message}`); }
+  bot.command('myid', (ctx) => {
+    ctx.reply(`Seu Telegram ID: \`${ctx.from.id}\``, { parse_mode: 'Markdown' });
   });
 
-  tgBot.hears(/^\/setcanaljid\s+(.+)$/i, async (ctx) => {
+  bot.command('status', (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
-    const jid = ctx.match[1].trim();
-    CONFIG.CANAL_JID = jid;
-    salvarConfigLinks();
-    await ctx.reply(`✅ Canal JID: \`${jid}\``, { parse_mode: 'Markdown' });
-  });
-
-  tgBot.command('links', (ctx) => {
-    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const conectado = !!sockGlobal?.user;
+    const pareado = !!sockGlobal?.authState?.creds?.registered;
     ctx.reply(
-      `🔗 *Configurações*\nCanal: \`${CONFIG.CANAL_JID || '-'}\`\nGrupo: \`${CONFIG.GRUPO_JID || '-'}\`\nModo canal: \`${CONFIG.CANAL_MODO}\``,
+      `📊 *Status*\n\n` +
+      `• WhatsApp: ${conectado ? '✅' : '❌'}\n` +
+      `• Pareado: ${pareado ? '✅' : '❌'}\n` +
+      `• Usuário: ${sockGlobal?.user?.name || '-'}\n` +
+      `• Número: ${sockGlobal?.user?.id?.split(':')[0] || '-'}\n` +
+      `• Usuários: ${usuarios.size}\n` +
+      `• Canal JID: \`${CONFIG.CANAL_JID || '-'}\`\n` +
+      `• Grupo JID: \`${CONFIG.GRUPO_JID || '-'}\`\n` +
+      `• Canal modo: \`${CONFIG.CANAL_MODO}\``,
       { parse_mode: 'Markdown' }
     );
   });
 
-  tgBot.command('status', (ctx) => {
-    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
-    ctx.reply(`📊 WhatsApp: ${sockGlobal?.user ? '✅' : '❌'}\nUsuários: ${usuarios.size}`);
+  bot.command('pair', (ctx) => {
+    ctx.reply('Use: `/pair 554499564227`', { parse_mode: 'Markdown' });
   });
-
-  tgBot.launch();
 }
+
+async function iniciarTelegramBot() {
+  if (!TELEGRAM_TOKEN) {
+    console.warn('[TELEGRAM] TELEGRAM_TOKEN não definido.');
+    return;
+  }
+  if (tgBotIniciando) return;
+  tgBotIniciando = true;
+
+  try {
+    const bot = new Telegraf(TELEGRAM_TOKEN, {
+      telegram: {
+        agent: httpsAgentIPv4,
+      },
+    });
+
+    registrarHandlersTelegram(bot);
+
+    bot.catch((err) => {
+      console.error('[TELEGRAM] Erro no handler:', err?.message || err);
+    });
+
+    // launch sem await para não bloquear o boot do WhatsApp
+    bot.launch({ dropPendingUpdates: true }).catch((err) => {
+      console.error('[TELEGRAM] Falha no launch:', err?.message || err);
+      tgBotIniciando = false;
+      // Retry após 10s
+      setTimeout(() => iniciarTelegramBot(), 10000);
+    });
+
+    // Verifica se o getMe funciona sem travar o processo
+    try {
+      const me = await bot.telegram.getMe();
+      console.log(`[TELEGRAM] Conectado como @${me.username}`);
+      tgBot = bot;
+    } catch (err) {
+      console.warn('[TELEGRAM] getMe falhou, mas vou seguir tentando em background:', err?.message || err);
+      tgBot = bot;
+      tgBotIniciando = false;
+      setTimeout(() => {
+        if (!tgBot) iniciarTelegramBot();
+      }, 10000);
+    }
+  } catch (err) {
+    console.error('[TELEGRAM] Erro ao criar bot:', err?.message || err);
+    tgBotIniciando = false;
+    setTimeout(() => iniciarTelegramBot(), 10000);
+  }
+}
+
+// ============================================================================
+// SERVIDOR HTTP (HEALTH CHECK)
+// ============================================================================
 
 function iniciarServidorHttp() {
   const server = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, whatsapp: !!sockGlobal?.user, usuarios: usuarios.size }));
+      res.end(JSON.stringify({
+        ok: true,
+        uptime: process.uptime(),
+        whatsapp: !!sockGlobal?.user,
+        pareado: !!sockGlobal?.authState?.creds?.registered,
+        usuarios: usuarios.size,
+        canal: !!CONFIG.CANAL_JID,
+        grupo: !!CONFIG.GRUPO_JID,
+        canalModo: CONFIG.CANAL_MODO,
+        timestamp: new Date().toISOString(),
+      }));
       return;
     }
     res.writeHead(404);
     res.end('Not Found');
   });
-  server.listen(PORT, '0.0.0.0', () => console.log(`🌐 [HTTP] Porta ${PORT}`));
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 [HTTP] Servidor rodando na porta ${PORT}`);
+  });
+
+  return server;
 }
 
+// ============================================================================
+// BOOT
+// ============================================================================
+
 async function boot() {
+  console.log('🚀 [BOOT] Iniciando Doguinha Store Bot...');
+  console.log(`   • AUTH_FOLDER: ${AUTH_FOLDER}`);
+  console.log(`   • USE_PAIRING_CODE: ${USE_PAIRING_CODE}`);
+  console.log(`   • TELEGRAM_TOKEN: ${TELEGRAM_TOKEN ? 'definido ✅' : 'NÃO DEFINIDO ❌'}`);
+  console.log(`   • OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID || 'NÃO DEFINIDO ❌'}`);
+  console.log(`   • PORT: ${PORT}`);
+  console.log(`   • CANAL_MODO: ${CONFIG.CANAL_MODO}`);
+
   carregarConfigLinks();
   iniciarServidorHttp();
-  await iniciarTelegramBot();
-  await iniciarBot();
+
+  // WhatsApp primeiro para garantir que o bot não fique fora do ar se Telegram falhar
+  iniciarBot().catch((err) => {
+    console.error('[BOOT] Erro ao iniciar WhatsApp:', err);
+    setTimeout(() => iniciarBot(), CONFIG.RECONNECT_DELAY_MS);
+  });
+
+  // Telegram em paralelo (com retry)
+  iniciarTelegramBot().catch((err) => {
+    console.error('[BOOT] Erro Telegram:', err?.message || err);
+  });
+
+  // Mensagem inicial no Telegram após 5s
+  setTimeout(async () => {
+    if (!tgBot || !OWNER_TELEGRAM_ID) return;
+    try {
+      const pareado = !!sockGlobal?.authState?.creds?.registered;
+      if (!pareado) {
+        await tgBot.telegram.sendMessage(
+          OWNER_TELEGRAM_ID,
+          `🤖 *Bot iniciado e aguardando pareamento.*\n\nEnvie: \`/pair ${OWNER_WHATSAPP_NUMBER || 'SEU_NUMERO'}\``,
+          { parse_mode: 'Markdown' }
+        );
+      } else {
+        await tgBot.telegram.sendMessage(
+          OWNER_TELEGRAM_ID,
+          `✅ *Bot iniciado e conectado.*\n\nUse /links para ver a configuração atual.`,
+          { parse_mode: 'Markdown' }
+        );
+      }
+    } catch (_) {}
+  }, 5000);
 }
 
 if (require.main === module) {
@@ -505,6 +1060,9 @@ if (require.main === module) {
   });
 }
 
+// ============================================================================
+// EXPORTS
+// ============================================================================
 module.exports = {
   iniciarBot,
   iniciarTelegramBot,
@@ -514,12 +1072,16 @@ module.exports = {
   enviarNaoInscrito,
   verificarParticipacao,
   resolverJidGrupo,
+  resolverJidCanal,
   carregarConfigLinks,
   salvarConfigLinks,
   obterUsuario,
   extrairButtonId,
   extrairTexto,
   extrairIdentidadesMensagem,
+  gerarCodigoPareamento,
   CONFIG,
   usuarios,
+  getSock: () => sockGlobal,
+  getTgBot: () => tgBot,
 };
