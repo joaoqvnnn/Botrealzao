@@ -2,8 +2,11 @@
 // ============================================================================
 // FLUXO 1 - PONTO DE ENTRADA PRINCIPAL DO BOT
 // ============================================================================
-// Verificação Canal/Grupo + Menu Principal + Roteamento (fluxos 2-6)
-// + Pairing Code via Telegram + Servidor HTTP /health (Render)
+// • Verificação Canal/Grupo + Menu Principal
+// • Roteamento para fluxos 2-6
+// • Pairing Code via Telegram
+// • /setcanal e /setgrupo (você cola o link, o bot resolve o JID)
+// • Servidor HTTP /health (Render)
 // ============================================================================
 
 const {
@@ -19,6 +22,8 @@ const {
 const { Telegraf } = require('telegraf');
 const pino = require('pino');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 
 // ---------- IMPORTAÇÃO DOS FLUXOS ----------
 const flow2 = require('./membro_flow_2'); // Adicionar Saldo / PIX
@@ -37,17 +42,20 @@ const OWNER_TELEGRAM_ID = process.env.OWNER_TELEGRAM_ID || '';
 const OWNER_WHATSAPP_NUMBER = process.env.OWNER_WHATSAPP_NUMBER || '';
 const PORT = parseInt(process.env.PORT || '3000', 10);
 
+// Arquivo onde os links (canal/grupo) são salvos
+const CONFIG_FILE = path.join(AUTH_FOLDER, 'config_links.json');
+
 // ============================================================================
 // CONFIGURAÇÕES GLOBAIS
 // ============================================================================
 const CONFIG = {
-  // -------- JIDs do Canal e Grupo (SUBSTITUA PELOS REAIS) --------
-  CANAL_JID: process.env.CANAL_JID || '1234567890@newsletter',
-  GRUPO_JID: process.env.GRUPO_JID || '1234567890@g.us',
+  // -------- JIDs do Canal e Grupo (serão resolvidos via /setcanal e /setgrupo) --------
+  CANAL_JID: process.env.CANAL_JID || '',
+  GRUPO_JID: process.env.GRUPO_JID || '',
 
-  // -------- Links para os botões --------
-  CANAL_LINK: process.env.CANAL_LINK || 'https://whatsapp.com/channel/SEU_CODIGO',
-  GRUPO_LINK: process.env.GRUPO_LINK || 'https://chat.whatsapp.com/SEU_CODIGO',
+  // -------- Links (serão configurados via Telegram) --------
+  CANAL_LINK: process.env.CANAL_LINK || '',
+  GRUPO_LINK: process.env.GRUPO_LINK || '',
 
   // -------- Identidade da loja --------
   LOJA_NOME: 'DOGUINHA STORE',
@@ -84,6 +92,9 @@ const CONFIG = {
   MSG_ERRO_GENERICO:
     `⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.`,
 
+  MSG_LINKS_NAO_CONFIGURADOS:
+    `⚠️ O administrador ainda não configurou o Canal e o Grupo. Tente novamente mais tarde.`,
+
   // Rótulos dos botões do menu principal
   BOTOES_MENU: [
     { text: '💸 Adicionar Saldo',       id: 'menu_adicionar_saldo' },
@@ -96,9 +107,54 @@ const CONFIG = {
 };
 
 // ============================================================================
+// PERSISTÊNCIA DOS LINKS (config_links.json)
+// ============================================================================
+
+function carregarConfigLinks() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      if (data.CANAL_LINK) CONFIG.CANAL_LINK = data.CANAL_LINK;
+      if (data.GRUPO_LINK) CONFIG.GRUPO_LINK = data.GRUPO_LINK;
+      if (data.CANAL_JID) CONFIG.CANAL_JID = data.CANAL_JID;
+      if (data.GRUPO_JID) CONFIG.GRUPO_JID = data.GRUPO_JID;
+      console.log('[CONFIG] Links carregados:', {
+        canal: CONFIG.CANAL_LINK || '(vazio)',
+        grupo: CONFIG.GRUPO_LINK || '(vazio)',
+      });
+    } else {
+      console.log('[CONFIG] Nenhum config_links.json encontrado (primeiro boot).');
+    }
+  } catch (e) {
+    console.warn('[CONFIG] Erro ao carregar config_links.json:', e.message);
+  }
+}
+
+function salvarConfigLinks() {
+  try {
+    const dir = path.dirname(CONFIG_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      CONFIG_FILE,
+      JSON.stringify(
+        {
+          CANAL_LINK: CONFIG.CANAL_LINK,
+          GRUPO_LINK: CONFIG.GRUPO_LINK,
+          CANAL_JID: CONFIG.CANAL_JID,
+          GRUPO_JID: CONFIG.GRUPO_JID,
+        },
+        null,
+        2
+      )
+    );
+  } catch (e) {
+    console.warn('[CONFIG] Erro ao salvar config_links.json:', e.message);
+  }
+}
+
+// ============================================================================
 // ESTADO EM MEMÓRIA (substituir por DB em produção)
 // ============================================================================
-// Mapeia userJid -> { verificado, nome, numero, saldo, bonus, comissoes, cargo, indicador, telegramId, compras }
 const usuarios = new Map();
 
 // Instâncias globais
@@ -106,12 +162,9 @@ let sockGlobal = null;
 let tgBot = null;
 
 // ============================================================================
-// UTILITÁRIOS
+// UTILITÁRIOS GERAIS
 // ============================================================================
 
-/**
- * Obtém ou cria o registro de usuário.
- */
 function obterUsuario(userJid, pushName = 'Usuário') {
   const numero = userJid.split('@')[0];
   if (!usuarios.has(userJid)) {
@@ -131,37 +184,25 @@ function obterUsuario(userJid, pushName = 'Usuário') {
   return usuarios.get(userJid);
 }
 
-/**
- * Extrai o buttonId de QUALQUER tipo de resposta interativa do Baileys 7.3.0.
- */
 function extrairButtonId(msg) {
   const m = msg.message;
   if (!m) return null;
 
-  // 1. Resposta de botão simples
   if (m.buttonsResponseMessage?.selectedButtonId) {
     return m.buttonsResponseMessage.selectedButtonId;
   }
-
-  // 2. Resposta de lista
   if (m.listResponseMessage?.singleSelectReply?.selectedRowId) {
     return m.listResponseMessage.singleSelectReply.selectedRowId;
   }
-
-  // 3. Template button
   if (m.templateButtonReplyMessage?.selectedId) {
     return m.templateButtonReplyMessage.selectedId;
   }
-
-  // 4. nativeFlow (Baileys 7.x)
   if (m.nativeFlowResponseMessage?.paramsJson) {
     try {
       const params = JSON.parse(m.nativeFlowResponseMessage.paramsJson);
       return params.id || params.buttonId || null;
     } catch (e) { return null; }
   }
-
-  // 5. interactiveResponseMessage (novo formato)
   if (m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson) {
     try {
       const params = JSON.parse(
@@ -170,13 +211,9 @@ function extrairButtonId(msg) {
       return params.id || params.buttonId || null;
     } catch (e) { return null; }
   }
-
   return null;
 }
 
-/**
- * Extrai o texto da mensagem (conversa, extendedText, etc.).
- */
 function extrairTexto(msg) {
   const m = msg.message;
   if (!m) return '';
@@ -189,36 +226,126 @@ function extrairTexto(msg) {
   );
 }
 
-/**
- * Verifica se o usuário está no Canal e no Grupo.
- */
+// ============================================================================
+// RESOLUÇÃO DE JIDs A PARTIR DOS LINKS
+// ============================================================================
+
+function extrairCodigoDoLink(link, tipo) {
+  if (!link) return null;
+  if (tipo === 'grupo') {
+    const m = link.match(/chat\.whatsapp\.com\/([A-Za-z0-9_-]+)/i);
+    return m ? m[1] : null;
+  }
+  if (tipo === 'canal') {
+    const m = link.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i);
+    return m ? m[1] : null;
+  }
+  return null;
+}
+
+async function resolverJidGrupo(sock, link) {
+  const codigo = extrairCodigoDoLink(link, 'grupo');
+  if (!codigo) throw new Error('Link de grupo inválido. Use https://chat.whatsapp.com/...');
+  const info = await sock.groupGetInviteInfo(codigo);
+  if (!info?.id) throw new Error('Não foi possível obter o JID do grupo.');
+  return info.id;
+}
+
+async function resolverJidCanal(sock, link) {
+  const codigo = extrairCodigoDoLink(link, 'canal');
+  if (!codigo) throw new Error('Link de canal inválido. Use https://whatsapp.com/channel/...');
+  if (typeof sock.newsletterMetadata !== 'function') {
+    throw new Error('Sua versão do Baileys não suporta newsletterMetadata.');
+  }
+  const meta = await sock.newsletterMetadata('invite', codigo);
+  if (!meta?.id) throw new Error('Não foi possível obter o JID do canal.');
+  return meta.id;
+}
+
+// ============================================================================
+// VERIFICAÇÃO DE PARTICIPAÇÃO (CANAL + GRUPO)
+// ============================================================================
+
 async function verificarParticipacao(sock, userJid) {
+  const userNorm = jidNormalizedUser(userJid);
+  let noGrupo = false;
+  let noCanal = false;
+  const debug = {};
+
   try {
-    // --- Grupo ---
-    let noGrupo = false;
-    const grupos = await sock.groupFetchAllParticipating();
-    for (const [gJid, metadata] of Object.entries(grupos)) {
-      if (gJid === CONFIG.GRUPO_JID) {
-        const membros = metadata.participants.map(p => jidNormalizedUser(p.id));
-        noGrupo = membros.includes(jidNormalizedUser(userJid));
-        break;
+    // Se os JIDs ainda não foram resolvidos, tenta resolver agora
+    if (!CONFIG.GRUPO_JID && CONFIG.GRUPO_LINK) {
+      try {
+        CONFIG.GRUPO_JID = await resolverJidGrupo(sock, CONFIG.GRUPO_LINK);
+        salvarConfigLinks();
+      } catch (e) { debug.erroGrupo = e.message; }
+    }
+    if (!CONFIG.CANAL_JID && CONFIG.CANAL_LINK) {
+      try {
+        CONFIG.CANAL_JID = await resolverJidCanal(sock, CONFIG.CANAL_LINK);
+        salvarConfigLinks();
+      } catch (e) { debug.erroCanal = e.message; }
+    }
+
+    // --- 1. Checar GRUPO ---
+    if (CONFIG.GRUPO_JID) {
+      try {
+        const grupos = await sock.groupFetchAllParticipating();
+        for (const [gJid, metadata] of Object.entries(grupos)) {
+          if (gJid === CONFIG.GRUPO_JID) {
+            const membros = (metadata.participants || []).map(p => jidNormalizedUser(p.id));
+            noGrupo = membros.includes(userNorm);
+            debug.grupoEncontrado = true;
+            debug.totalMembrosGrupo = membros.length;
+            break;
+          }
+        }
+        if (!debug.grupoEncontrado) {
+          debug.erroGrupo = 'Bot não está no grupo configurado ou JID inválido.';
+        }
+      } catch (e) {
+        debug.erroGrupo = e.message;
       }
+    } else {
+      debug.erroGrupo = 'GRUPO_JID não configurado.';
     }
 
-    // --- Canal ---
-    let noCanal = false;
-    try {
-      const canais = await sock.newsletterSubscribed();
-      noCanal = canais.some(c => c.id === CONFIG.CANAL_JID);
-    } catch (e) {
-      console.warn('[CANAL] newsletterSubscribed falhou:', e.message);
-      noCanal = false;
+    // --- 2. Checar CANAL ---
+    if (CONFIG.CANAL_JID) {
+      try {
+        if (typeof sock.newsletterFollowers === 'function') {
+          const res = await sock.newsletterFollowers(CONFIG.CANAL_JID);
+          const seguidores = (res?.followers || res || []).map(f =>
+            jidNormalizedUser(f.jid || f.id || f)
+          );
+          noCanal = seguidores.includes(userNorm);
+          debug.canalCheck = 'newsletterFollowers';
+        } else {
+          debug.canalCheck = 'newsletterFollowers indisponível';
+        }
+      } catch (e) {
+        debug.erroCanal = e.message;
+        // Fallback: se a API não expõe seguidores, considera o canal validado
+        // desde que o próprio bot esteja inscrito nele.
+        try {
+          const canaisBot = await sock.newsletterSubscribed();
+          const botNoCanal = (canaisBot || []).some(c => c.id === CONFIG.CANAL_JID);
+          if (botNoCanal) {
+            noCanal = true;
+            debug.canalCheck = 'fallback_bot_inscrito';
+          }
+        } catch (e2) {
+          debug.erroCanalFallback = e2.message;
+        }
+      }
+    } else {
+      debug.erroCanal = 'CANAL_JID não configurado.';
     }
 
-    return { noCanal, noGrupo };
+    return { noCanal, noGrupo, debug };
   } catch (error) {
     console.error('[VERIFICAR PARTICIPAÇÃO] Erro:', error);
-    return { noCanal: false, noGrupo: false };
+    return { noCanal: false, noGrupo: false, debug: { erro: error.message } };
   }
 }
 
@@ -226,10 +353,13 @@ async function verificarParticipacao(sock, userJid) {
 // ENVIO DE MENSAGENS
 // ============================================================================
 
-/**
- * Envia a mensagem de ACESSO RESTRITO com os 3 botões.
- */
 async function enviarAcessoRestrito(sock, jid) {
+  // Se admin ainda não configurou os links, avisa
+  if (!CONFIG.CANAL_LINK || !CONFIG.GRUPO_LINK) {
+    await sock.sendMessage(jid, { text: CONFIG.MSG_LINKS_NAO_CONFIGURADOS });
+    return;
+  }
+
   await sock.sendMessage(jid, {
     interactive: {
       body: CONFIG.MSG_ACESSO_RESTRITO,
@@ -244,12 +374,8 @@ async function enviarAcessoRestrito(sock, jid) {
   });
 }
 
-/**
- * Envia o MENU PRINCIPAL (bem-vindo) com os 6 botões.
- */
 async function enviarMenuPrincipal(sock, jid, usuario) {
   const texto = CONFIG.MSG_BEM_VINDO(usuario.nome, usuario.numero, usuario.saldo);
-
   const botoes = CONFIG.BOTOES_MENU.map(b => ({
     type: 'quick_reply',
     text: b.text,
@@ -271,7 +397,8 @@ async function enviarMenuPrincipal(sock, jid, usuario) {
 async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuario) {
   // ---------- Verificar Participação (fluxo 1) ----------
   if (buttonId === 'verificar_participacao') {
-    const { noCanal, noGrupo } = await verificarParticipacao(sock, userJid);
+    const { noCanal, noGrupo, debug } = await verificarParticipacao(sock, userJid);
+    console.log('[PARTICIPAÇÃO]', { userJid, noCanal, noGrupo, debug });
 
     if (noCanal && noGrupo) {
       usuario.verificado = true;
@@ -302,7 +429,6 @@ async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuar
     return;
   }
 
-  // Texto pendente do fluxo 2 (usuário digitou valor de recarga)
   if (
     !buttonId &&
     texto &&
@@ -321,7 +447,6 @@ async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuar
     return;
   }
 
-  // Texto pendente do fluxo 3 (usuário digitou código de 6 dígitos)
   if (
     !buttonId &&
     texto &&
@@ -341,7 +466,6 @@ async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuar
     return;
   }
 
-  // Texto pendente do fluxo 4 (usuário digitou valor de bônus)
   if (
     !buttonId &&
     texto &&
@@ -370,7 +494,7 @@ async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuar
     return;
   }
 
-  // ---------- Fallback: texto solto sem estado pendente ----------
+  // ---------- Fallback: texto solto ----------
   if (!buttonId && texto) {
     await enviarMenuPrincipal(sock, jid, usuario);
     return;
@@ -386,7 +510,7 @@ async function rotearMensagem(sock, jid, userJid, buttonId, texto, msgKey, usuar
 }
 
 // ============================================================================
-// HANDLER DE MENSAGENS
+// HANDLER DE MENSAGENS DO WHATSAPP
 // ============================================================================
 
 async function processarMensagem(sock, msg) {
@@ -395,14 +519,14 @@ async function processarMensagem(sock, msg) {
 
     const jid = msg.key.remoteJid;
     if (!jid) return;
-    if (isJidGroup(jid) || isJidNewsletter(jid)) return; // Bot é 1:1
+    if (isJidGroup(jid) || isJidNewsletter(jid)) return;
 
     const userJid = jidNormalizedUser(jid);
     const pushName = msg.pushName || 'Usuário';
     const usuario = obterUsuario(userJid, pushName);
     if (msg.pushName) usuario.nome = msg.pushName;
 
-    // ---- 1. RATE LIMIT (anti-spam) ----
+    // ---- 1. RATE LIMIT ----
     const { bloqueado, tempoRestante } = flow6.verificarRateLimit(userJid);
     if (bloqueado) {
       await flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
@@ -471,7 +595,7 @@ async function iniciarBot() {
   const sock = makeWASocket({
     version,
     auth: state,
-    printQRInTerminal: !USE_PAIRING_CODE,  // desliga QR se for pairing
+    printQRInTerminal: !USE_PAIRING_CODE,
     logger: pino({ level: 'silent' }),
     browser: ['Doguinha Store', 'Chrome', '1.0.0'],
     markOnlineOnConnect: true,
@@ -514,7 +638,7 @@ async function iniciarBot() {
 }
 
 // ============================================================================
-// BOT DO TELEGRAM (PAIRING CODE)
+// BOT DO TELEGRAM (PAIRING + CONFIG DE LINKS)
 // ============================================================================
 
 async function gerarCodigoPareamento(ctx, numero) {
@@ -526,14 +650,12 @@ async function gerarCodigoPareamento(ctx, numero) {
       return ctx.reply('✅ Este WhatsApp já está pareado. Não é necessário gerar novo código.');
     }
 
-    // Normaliza o número (só dígitos)
     const numeroLimpo = String(numero).replace(/\D/g, '');
     if (numeroLimpo.length < 10 || numeroLimpo.length > 15) {
       return ctx.reply('❌ Número inválido. Envie com DDI e DDD, só dígitos (ex: 554499564227).');
     }
 
     await ctx.reply(`⏳ Gerando código de pareamento para ${numeroLimpo}...`);
-
     const code = await sockGlobal.requestPairingCode(numeroLimpo);
 
     await ctx.reply(
@@ -566,14 +688,19 @@ async function iniciarTelegramBot() {
   tgBot.start((ctx) => {
     ctx.reply(
       `🤖 *Doguinha Store Bot*\n\n` +
-      `Para parear seu WhatsApp:\n` +
-      `1️⃣ Envie /pair seguido do número com DDI e DDD (só dígitos)\n` +
-      `   Exemplo: \`/pair 554499564227\`\n` +
-      `2️⃣ Copie o código de 8 dígitos que eu devolver\n` +
-      `3️⃣ No WhatsApp: *Dispositivos Conectados → Conectar Dispositivo → Conectar com número de telefone*\n` +
-      `4️⃣ Digite o código\n\n` +
-      `Use /myid para ver seu Telegram ID.\n` +
-      `Use /status para ver o status da conexão.`,
+      `📌 *Comandos disponíveis:*\n` +
+      `• \`/pair 554499564227\` — parear WhatsApp\n` +
+      `• \`/setcanal <link>\` — configurar link do Canal\n` +
+      `• \`/setgrupo <link>\` — configurar link do Grupo\n` +
+      `• \`/links\` — ver links configurados\n` +
+      `• \`/preview\` — enviar preview no seu WhatsApp\n` +
+      `• \`/status\` — status da conexão\n` +
+      `• \`/myid\` — ver seu Telegram ID\n\n` +
+      `📱 *Para parear:*\n` +
+      `1️⃣ Envie \`/pair SEU_NUMERO\` (com DDI)\n` +
+      `2️⃣ Copie o código de 8 dígitos\n` +
+      `3️⃣ WhatsApp → Dispositivos Conectados → Conectar com número de telefone\n` +
+      `4️⃣ Digite o código`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -586,7 +713,7 @@ async function iniciarTelegramBot() {
     await gerarCodigoPareamento(ctx, ctx.match[1]);
   });
 
-  // Número puro (sem comando)
+  // Número puro
   tgBot.hears(/^(\d{10,15})$/, async (ctx) => {
     if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
       return ctx.reply('⛔ Apenas o dono pode parear.');
@@ -594,7 +721,91 @@ async function iniciarTelegramBot() {
     await gerarCodigoPareamento(ctx, ctx.match[1]);
   });
 
-  // /myid → mostra o Telegram ID
+  // /setgrupo <link>
+  tgBot.hears(/^\/setgrupo\s+(.+)$/i, async (ctx) => {
+    if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
+      return ctx.reply('⛔ Apenas o dono.');
+    }
+    const link = ctx.match[1].trim();
+    if (!sockGlobal || !sockGlobal.user) {
+      return ctx.reply('❌ O WhatsApp ainda não está conectado. Pareie primeiro com /pair.');
+    }
+    try {
+      await ctx.reply('⏳ Resolvendo link do grupo...');
+      const jid = await resolverJidGrupo(sockGlobal, link);
+      CONFIG.GRUPO_LINK = link;
+      CONFIG.GRUPO_JID = jid;
+      salvarConfigLinks();
+      await ctx.reply(
+        `✅ *Grupo configurado!*\n\n🔗 Link: ${link}\n🆔 JID: \`${jid}\``,
+        { parse_mode: 'Markdown' }
+      );
+    } catch (err) {
+      await ctx.reply(`❌ Erro ao configurar grupo: ${err.message}`);
+    }
+  });
+
+  // /setcanal <link>
+  tgBot.hears(/^\/setcanal\s+(.+)$/i, async (ctx) => {
+    if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
+      return ctx.reply('⛔ Apenas o dono.');
+    }
+    const link = ctx.match[1].trim();
+    if (!sockGlobal || !sockGlobal.user) {
+      return ctx.reply('❌ O WhatsApp ainda não está conectado. Pareie primeiro com /pair.');
+    }
+    try {
+      await ctx.reply('⏳ Resolvendo link do canal...');
+      const jid = await resolverJidCanal(sockGlobal, link);
+      CONFIG.CANAL_LINK = link;
+      CONFIG.CANAL_JID = jid;
+      salvarConfigLinks();
+      await ctx.reply(
+        `✅ *Canal configurado!*\n\n🔗 Link: ${link}\n🆔 JID: \`${jid}\``,
+        { parse_mode: 'Markdown' }
+      );
+    } catch (err) {
+      await ctx.reply(`❌ Erro ao configurar canal: ${err.message}`);
+    }
+  });
+
+  // /links → mostra os links atuais
+  tgBot.command('links', async (ctx) => {
+    if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
+      return ctx.reply('⛔ Apenas o dono.');
+    }
+    await ctx.reply(
+      `🔗 *LINKS CONFIGURADOS*\n\n` +
+      `📢 *Canal:*\n${CONFIG.CANAL_LINK || '(não configurado)'}\n\`${CONFIG.CANAL_JID || '-'}\`\n\n` +
+      `👥 *Grupo:*\n${CONFIG.GRUPO_LINK || '(não configurado)'}\n\`${CONFIG.GRUPO_JID || '-'}\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  // /preview → envia no WhatsApp do dono a mensagem ACESSO RESTRITO
+  tgBot.command('preview', async (ctx) => {
+    if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
+      return ctx.reply('⛔ Apenas o dono.');
+    }
+    if (!OWNER_WHATSAPP_NUMBER) {
+      return ctx.reply('❌ Configure OWNER_WHATSAPP_NUMBER no Render.');
+    }
+    if (!sockGlobal || !sockGlobal.user) {
+      return ctx.reply('❌ O WhatsApp ainda não está conectado.');
+    }
+    if (!CONFIG.CANAL_LINK || !CONFIG.GRUPO_LINK) {
+      return ctx.reply('❌ Configure o Canal e o Grupo primeiro com /setcanal e /setgrupo.');
+    }
+    try {
+      const jidDono = `${OWNER_WHATSAPP_NUMBER.replace(/\D/g, '')}@s.whatsapp.net`;
+      await enviarAcessoRestrito(sockGlobal, jidDono);
+      await ctx.reply('✅ Preview enviado no seu WhatsApp!');
+    } catch (err) {
+      await ctx.reply(`❌ Erro ao enviar preview: ${err.message}`);
+    }
+  });
+
+  // /myid
   tgBot.command('myid', (ctx) => {
     ctx.reply(
       `Seu Telegram ID: \`${ctx.from.id}\`\n\n` +
@@ -603,7 +814,7 @@ async function iniciarTelegramBot() {
     );
   });
 
-  // /status → status da conexão
+  // /status
   tgBot.command('status', (ctx) => {
     if (OWNER_TELEGRAM_ID && String(ctx.from.id) !== String(OWNER_TELEGRAM_ID)) {
       return ctx.reply('⛔ Apenas o dono.');
@@ -616,12 +827,14 @@ async function iniciarTelegramBot() {
       `• Pareado: ${pareado ? '✅ Sim' : '❌ Não'}\n` +
       `• Usuário: ${sockGlobal?.user?.name || '-'}\n` +
       `• Número: ${sockGlobal?.user?.id?.split(':')[0] || '-'}\n` +
-      `• Usuários registrados: ${usuarios.size}`,
+      `• Usuários registrados: ${usuarios.size}\n` +
+      `• Canal: ${CONFIG.CANAL_JID || '(não configurado)'}\n` +
+      `• Grupo: ${CONFIG.GRUPO_JID || '(não configurado)'}`,
       { parse_mode: 'Markdown' }
     );
   });
 
-  // /pair (sem número) → ajuda
+  // /pair sem número
   tgBot.command('pair', (ctx) => {
     ctx.reply('Use: `/pair 554499564227` (DDI + DDD + número, só dígitos)', {
       parse_mode: 'Markdown',
@@ -640,14 +853,18 @@ function iniciarServidorHttp() {
   const server = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        ok: true,
-        uptime: process.uptime(),
-        whatsapp: !!sockGlobal?.user,
-        pareado: !!sockGlobal?.authState?.creds?.registered,
-        usuarios: usuarios.size,
-        timestamp: new Date().toISOString(),
-      }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          uptime: process.uptime(),
+          whatsapp: !!sockGlobal?.user,
+          pareado: !!sockGlobal?.authState?.creds?.registered,
+          usuarios: usuarios.size,
+          canal: !!CONFIG.CANAL_JID,
+          grupo: !!CONFIG.GRUPO_JID,
+          timestamp: new Date().toISOString(),
+        })
+      );
       return;
     }
     res.writeHead(404);
@@ -673,16 +890,19 @@ async function boot() {
   console.log(`   • OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID || 'NÃO DEFINIDO ❌'}`);
   console.log(`   • PORT: ${PORT}`);
 
-  // 1. Sobe o servidor HTTP (necessário para health check do Render)
+  // 1. Carrega links salvos (canal/grupo)
+  carregarConfigLinks();
+
+  // 2. Sobe servidor HTTP
   iniciarServidorHttp();
 
-  // 2. Sobe o bot do Telegram (pairing code)
+  // 3. Sobe bot do Telegram
   await iniciarTelegramBot();
 
-  // 3. Sobe o Baileys (WhatsApp)
+  // 4. Sobe Baileys (WhatsApp)
   await iniciarBot();
 
-  // 4. Se o WhatsApp já está pareado, envia confirmação no Telegram
+  // 5. Mensagem inicial no Telegram
   if (USE_PAIRING_CODE && OWNER_TELEGRAM_ID && tgBot) {
     setTimeout(async () => {
       try {
@@ -692,6 +912,13 @@ async function boot() {
             OWNER_TELEGRAM_ID,
             `🤖 *Bot iniciado e aguardando pareamento.*\n\n` +
             `Envie: \`/pair ${OWNER_WHATSAPP_NUMBER || 'SEU_NUMERO'}\``,
+            { parse_mode: 'Markdown' }
+          );
+        } else {
+          await tgBot.telegram.sendMessage(
+            OWNER_TELEGRAM_ID,
+            `✅ *Bot iniciado e conectado.*\n\n` +
+            `Use /setcanal e /setgrupo se ainda não configurou os links.`,
             { parse_mode: 'Markdown' }
           );
         }
@@ -717,6 +944,10 @@ module.exports = {
   enviarMenuPrincipal,
   enviarAcessoRestrito,
   verificarParticipacao,
+  resolverJidGrupo,
+  resolverJidCanal,
+  carregarConfigLinks,
+  salvarConfigLinks,
   obterUsuario,
   extrairButtonId,
   extrairTexto,
