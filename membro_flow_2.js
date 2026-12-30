@@ -1,6 +1,7 @@
 // membro_flow_2.js
 const { delay } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
+const zlib = require('zlib');
 
 const PIX_CONFIG = {
   VALORES_MENU: [500, 1000, 800, 2000],
@@ -34,6 +35,86 @@ const PIX_CONFIG = {
 
 const pagamentosPendentes = new Map();
 const estadosUsuario = new Map();
+
+// ============================================================================
+// GERADOR DE BANNER ESCURO LIMPO (PNG nativo, sem quadrado verde)
+// ============================================================================
+
+function crc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const t = Buffer.from(type, 'ascii');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+  return Buffer.concat([len, t, data, crc]);
+}
+
+function gerarBannerPng(titulo = 'DOGUINHA STORE') {
+  const w = 600, h = 140;
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+
+  for (let y = 0; y < h; y++) {
+    const row = y * (w * 4 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < w; x++) {
+      const i = row + 1 + x * 4;
+      // Fundo escuro (#0b141a) com borda fina verde-água
+      let r = 11, g = 20, b = 26;
+      if (y < 4 || y > h - 5 || x < 4 || x > w - 5) { r = 0; g = 168; b = 132; }
+      raw[i] = r; raw[i + 1] = g; raw[i + 2] = b; raw[i + 3] = 255;
+    }
+  }
+
+  // Ícone de clipboard à esquerda (x 36..100, y 34..106)
+  for (let y = 34; y <= 106; y++) {
+    for (let x = 36; x <= 100; x++) {
+      const borda = (x <= 39 || x >= 97 || y <= 37 || y >= 103);
+      const clipe = (x >= 54 && x <= 82 && y >= 28 && y <= 38);
+      const linha = (x >= 48 && x <= 88 && y >= 56 && y <= 60) ||
+                    (x >= 48 && x <= 78 && y >= 72 && y <= 76);
+      if (borda || clipe || linha) {
+        const i = (y * (w * 4 + 1)) + 1 + x * 4;
+        raw[i] = 83; raw[i + 1] = 189; raw[i + 2] = 235; raw[i + 3] = 255;
+      }
+    }
+  }
+
+  // Faixa decorativa azul ao lado do título
+  for (let y = 46; y <= 94; y++) {
+    for (let x = 124; x <= 128; x++) {
+      const i = (y * (w * 4 + 1)) + 1 + x * 4;
+      raw[i] = 83; raw[i + 1] = 189; raw[i + 2] = 235; raw[i + 3] = 255;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([
+    sig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const PIX_BANNER_PNG = gerarBannerPng('PIX');
+
+// ============================================================================
+// UTILITÁRIOS
+// ============================================================================
 
 function gerarIdPagamento() {
   return Math.floor(100000000000 + Math.random() * 900000000000).toString();
@@ -129,6 +210,10 @@ function btnCopy(text, code) {
   };
 }
 
+// ============================================================================
+// ENVIO DE MENSAGENS
+// ============================================================================
+
 async function enviarMenuPix(sock, jid) {
   const botoes = PIX_CONFIG.VALORES_MENU.map(valor =>
     btnReply(formatarValor(valor), `pix_valor_${valor}`)
@@ -148,6 +233,11 @@ async function enviarMenuPix(sock, jid) {
 async function enviarPagamentoPendente(sock, jid, pendente) {
   await sock.sendMessage(jid, {
     interactive: {
+      header: {
+        image: PIX_BANNER_PNG,
+        mimetype: 'image/png',
+        hasMediaAttachment: true,
+      },
       body: PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor),
       footer: PIX_CONFIG.PIX_NOME,
       nativeFlow: {
@@ -156,6 +246,7 @@ async function enviarPagamentoPendente(sock, jid, pendente) {
           btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
           btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
         ],
+        copyButtonFormat: 'wrapped',
       },
     },
   });
@@ -197,12 +288,19 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
     await sock.sendMessage(jid, { text: textoPix });
   }
 
+  // Banner escuro limpo + botão Copiar código embaixo
   await sock.sendMessage(jid, {
     interactive: {
+      header: {
+        image: PIX_BANNER_PNG,
+        mimetype: 'image/png',
+        hasMediaAttachment: true,
+      },
       body: PIX_CONFIG.MSG_CODIGO_PRONTO,
       footer: PIX_CONFIG.PIX_NOME,
       nativeFlow: {
         buttons: [btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pixCode)],
+        copyButtonFormat: 'wrapped',
       },
     },
   });
@@ -236,6 +334,10 @@ async function enviarCancelado(sock, jid) {
     },
   });
 }
+
+// ============================================================================
+// HANDLER PRINCIPAL
+// ============================================================================
 
 async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey) {
   try {
@@ -298,6 +400,7 @@ module.exports = {
   gerarEEnviarPix,
   verificarPagamentoPendente,
   gerarPixCode,
+  gerarBannerPng,
   gerarIdPagamento,
   parseValor,
   formatarValor,
