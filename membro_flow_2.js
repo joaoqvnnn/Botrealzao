@@ -11,15 +11,23 @@ const path = require('path');
 
 const adminStore = require('./admin_store');
 
-let painel3 = null, painel4 = null;
-try { painel3 = require('./painel_flow_3'); } catch (_) {}
-try { painel4 = require('./painel_flow_4'); } catch (_) {}
+// Lazy require para evitar dependência circular com painel_flow_3 / painel_flow_4
+let _painel3 = null;
+let _painel4 = null;
+function getPainel3() {
+  if (!_painel3) { try { _painel3 = require('./painel_flow_3'); } catch (_) {} }
+  return _painel3;
+}
+function getPainel4() {
+  if (!_painel4) { try { _painel4 = require('./painel_flow_4'); } catch (_) {} }
+  return _painel4;
+}
 
 const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info_baileys';
 const PENDENTES_FILE = path.join(AUTH_FOLDER, 'pagamentos_pendentes.json');
 
 // ============================================================================
-// CONFIGURAÇÕES PADRÃO (sobrescritas por admin_store/painel3)
+// CONFIGURAÇÕES PADRÃO (sobrescritas pelo admin_store / painel3 / painel4)
 // ============================================================================
 
 const PIX_CONFIG = {
@@ -93,11 +101,11 @@ const PIX_CONFIG = {
 };
 
 // ============================================================================
-// ESTADO EM MEMÓRIA / PERSISTÊNCIA
+// ESTADO / PERSISTÊNCIA
 // ============================================================================
 
-const pagamentosPendentes = new Map(); // userJid -> { id, valor, pixCode, expiraEm, criadoEm }
-const estadosUsuario = new Map();      // userJid -> { aguardandoValor: true, ... }
+const pagamentosPendentes = new Map();
+const estadosUsuario = new Map();
 
 function carregarPendentes() {
   try {
@@ -105,9 +113,7 @@ function carregarPendentes() {
       const data = JSON.parse(fs.readFileSync(PENDENTES_FILE, 'utf8'));
       const agora = Date.now();
       for (const [k, v] of Object.entries(data || {})) {
-        if (v && v.expiraEm && v.expiraEm > agora) {
-          pagamentosPendentes.set(k, v);
-        }
+        if (v && v.expiraEm && v.expiraEm > agora) pagamentosPendentes.set(k, v);
       }
     }
   } catch (e) {
@@ -136,7 +142,6 @@ carregarPendentes();
 function getPixRuntime() {
   const cfg = adminStore.getConfig();
   const p = cfg?.pix || {};
-
   return {
     chave: p.chave || PIX_CONFIG.PIX_KEY,
     nome: p.nome || PIX_CONFIG.PIX_NOME,
@@ -150,24 +155,34 @@ function getPixRuntime() {
   };
 }
 
-function getMsg(key, fallbackFn) {
-  if (painel4?.getMsg) {
-    const m = painel4.getMsg(key);
+function getMsg(key, fallback) {
+  const p4 = getPainel4();
+  if (p4?.getMsg) {
+    const m = p4.getMsg(key);
     if (m) return m;
   }
-  return typeof fallbackFn === 'function' ? fallbackFn() : (fallbackFn || '');
+  return typeof fallback === 'function' ? fallback() : (fallback || '');
 }
 
 function getLabel(id, fallback) {
-  if (painel4?.obterLabelBotao) {
-    const l = painel4.obterLabelBotao(id, fallback);
+  const p4 = getPainel4();
+  if (p4?.obterLabelBotao) {
+    const l = p4.obterLabelBotao(id, fallback);
     if (l) return l;
   }
   return fallback;
 }
 
+function renderTemplate(tpl, vars) {
+  const p4 = getPainel4();
+  if (p4?.render) return p4.render(tpl, vars);
+  return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) =>
+    vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m
+  );
+}
+
 // ============================================================================
-// BANNER PNG ESCURO LIMPO (evita quadrado verde gigante e mantém botão embaixo)
+// BANNER PNG ESCURO LIMPO (evita quadrado verde + mantém botão embaixo)
 // ============================================================================
 
 function crc32(buf) {
@@ -188,6 +203,10 @@ function pngChunk(type, data) {
   return Buffer.concat([len, t, data, crc]);
 }
 
+/**
+ * Gera um PNG escuro 600x140 com borda e ícone de clipboard estilizado.
+ * Exportado para uso do membro_flow_5 também.
+ */
 function gerarBannerPng() {
   const w = 600, h = 140;
   const raw = Buffer.alloc((w * 4 + 1) * h);
@@ -198,7 +217,6 @@ function gerarBannerPng() {
     for (let x = 0; x < w; x++) {
       const i = row + 1 + x * 4;
       let r = 11, g = 20, b = 26;
-      // borda fina azul-petróleo
       if (y < 4 || y > h - 5 || x < 4 || x > w - 5) {
         r = 0; g = 168; b = 132;
       }
@@ -206,7 +224,7 @@ function gerarBannerPng() {
     }
   }
 
-  // Ícone de clipboard (x 36..100, y 34..106)
+  // Ícone de clipboard (esquerda)
   for (let y = 34; y <= 106; y++) {
     for (let x = 36; x <= 100; x++) {
       const borda = (x <= 39 || x >= 97 || y <= 37 || y >= 103);
@@ -242,7 +260,12 @@ function gerarBannerPng() {
   ]);
 }
 
-const PIX_BANNER_PNG = gerarBannerPng();
+// Cache do banner (gerado uma vez)
+let _pixBannerCache = null;
+function getPixBanner() {
+  if (!_pixBannerCache) _pixBannerCache = gerarBannerPng();
+  return _pixBannerCache;
+}
 
 // ============================================================================
 // UTILITÁRIOS PIX
@@ -254,6 +277,10 @@ function gerarIdPagamento() {
 
 function formatarValor(centavos) {
   return `R$ ${(Number(centavos) / 100).toFixed(2).replace('.', ',')}`;
+}
+
+function valorNumerico(centavos) {
+  return (Number(centavos) / 100).toFixed(2).replace('.', ',');
 }
 
 function limparAscii(str) {
@@ -367,14 +394,6 @@ function btnCopy(text, code) {
 async function enviarMenuPix(sock, jid) {
   const pix = getPixRuntime();
   const msgMenu = getMsg('f2_menu_pix', PIX_CONFIG.MSG_MENU_PIX);
-  const msgGerando = getMsg('f2_gerando', PIX_CONFIG.MSG_GERANDO_PAGAMENTO);
-  const msgCodigo = getMsg('f2_codigo_pronto', PIX_CONFIG.MSG_CODIGO_PRONTO);
-  const msgCancelado = getMsg('f2_cancelado', PIX_CONFIG.MSG_CANCELADO);
-
-  PIX_CONFIG.MSG_MENU_PIX = msgMenu;
-  PIX_CONFIG.MSG_GERANDO_PAGAMENTO = msgGerando;
-  PIX_CONFIG.MSG_CODIGO_PRONTO = msgCodigo;
-  PIX_CONFIG.MSG_CANCELADO = msgCancelado;
 
   const botoes = pix.valoresMenu.map(valor =>
     btnReply(formatarValor(valor), `pix_valor_${valor}`)
@@ -395,15 +414,13 @@ async function enviarPagamentoPendente(sock, jid, pendente) {
   const pix = getPixRuntime();
   const tpl = getMsg('f2_pendente', null);
   const texto = tpl
-    ? (painel4?.render
-        ? painel4.render(tpl, { id: pendente.id, valor: formatarValor(pendente.valor).replace('R$ ', '') })
-        : PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor))
+    ? renderTemplate(tpl, { id: pendente.id, valor: valorNumerico(pendente.valor) })
     : PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor);
 
   await sock.sendMessage(jid, {
     interactive: {
       header: {
-        image: PIX_BANNER_PNG,
+        image: getPixBanner(),
         mimetype: 'image/png',
         hasMediaAttachment: true,
       },
@@ -463,10 +480,10 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
   } catch (_) {}
 
   const tplInfo = getMsg('f2_pix_info', null);
-  const textoPix = tplInfo && painel4?.render
-    ? painel4.render(tplInfo, {
+  const textoPix = tplInfo
+    ? renderTemplate(tplInfo, {
         id: idPagamento,
-        valor: formatarValor(valor).replace('R$ ', ''),
+        valor: valorNumerico(valor),
         vencimento: vencimentoStr,
         expiracao: expMin,
       })
@@ -487,7 +504,7 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
   await sock.sendMessage(jid, {
     interactive: {
       header: {
-        image: PIX_BANNER_PNG,
+        image: getPixBanner(),
         mimetype: 'image/png',
         hasMediaAttachment: true,
       },
@@ -524,10 +541,10 @@ async function gerarEEnviarPix(sock, jid, userJid, valor) {
 async function enviarPedirValor(sock, jid) {
   const pix = getPixRuntime();
   const msg = getMsg('f2_digitar_valor', null);
-  const texto = msg && painel4?.render
-    ? painel4.render(msg, {
-        min: formatarValor(pix.valorMinimo).replace('R$ ', ''),
-        max: formatarValor(pix.valorMaximo).replace('R$ ', ''),
+  const texto = msg
+    ? renderTemplate(msg, {
+        min: valorNumerico(pix.valorMinimo),
+        max: valorNumerico(pix.valorMaximo),
       })
     : PIX_CONFIG.MSG_DIGITAR_VALOR(pix.valorMinimo, pix.valorMaximo);
 
@@ -557,48 +574,37 @@ async function enviarCancelado(sock, jid) {
 }
 
 // ============================================================================
-// CONFIRMAÇÃO DE PAGAMENTO (crédito + bônus + afiliado + estatísticas)
+// CONFIRMAÇÃO DE PAGAMENTO
 // ============================================================================
 
-/**
- * Confirma um PIX e credita o saldo no usuário.
- * Pode ser chamada por webhook do Mercado Pago, comando admin ou auto-confirmação.
- */
-async function confirmarPagamentoPix(sock, userJid, idPagamentoOuUser, usuarioObj = null) {
+async function confirmarPagamentoPix(sock, userJid, idOuUser, usuarioObj = null) {
   try {
     const pendente = pagamentosPendentes.get(userJid);
-    if (!pendente) {
-      return { ok: false, erro: 'Nenhum pagamento pendente para este usuário.' };
-    }
+    if (!pendente) return { ok: false, erro: 'Nenhum pagamento pendente para este usuário.' };
 
     const id = pendente.id;
     const valor = pendente.valor;
 
-    // Remove pendente
     pagamentosPendentes.delete(userJid);
     salvarPendentes();
 
-    // Se o módulo membro_flow_1 foi injetado em H (ou tem usuários globais), tenta achar o usuário
     let usuario = usuarioObj;
     if (!usuario) {
       const usuarios = global.__USUARIOS_MAP__;
       if (usuarios && usuarios.has(userJid)) usuario = usuarios.get(userJid);
     }
-
-    if (!usuario) {
-      return { ok: false, erro: 'Usuário não encontrado para creditar.' };
-    }
+    if (!usuario) return { ok: false, erro: 'Usuário não encontrado para creditar.' };
 
     const saldoAnterior = Number(usuario.saldo || 0);
     usuario.saldo = saldoAnterior + valor;
 
-    // Estatísticas
     try { adminStore.registrarPix(valor); } catch (_) {}
 
     // Bônus de depósito
     let bonusAplicado = 0;
     try {
-      const bonus = painel3?.calcularBonusDeposito?.(valor) || 0;
+      const p3 = getPainel3();
+      const bonus = p3?.calcularBonusDeposito?.(valor) || 0;
       if (bonus > 0) {
         usuario.bonus = (usuario.bonus || 0) + bonus;
         bonusAplicado = bonus;
@@ -608,7 +614,8 @@ async function confirmarPagamentoPix(sock, userJid, idPagamentoOuUser, usuarioOb
     // Comissão de afiliado
     let comissaoAplicada = 0;
     try {
-      const comissao = painel3?.calcularComissaoAfiliado?.(valor) || 0;
+      const p3 = getPainel3();
+      const comissao = p3?.calcularComissaoAfiliado?.(valor) || 0;
       if (comissao > 0 && usuario.indicador) {
         const indKey = String(usuario.indicador);
         const usuarios = global.__USUARIOS_MAP__;
@@ -626,17 +633,14 @@ async function confirmarPagamentoPix(sock, userJid, idPagamentoOuUser, usuarioOb
       }
     } catch (_) {}
 
-    // Notifica usuário
     const pix = getPixRuntime();
     const texto =
       `✅ *PAGAMENTO CONFIRMADO!*\n\n` +
       `🆔 ID: ${id}\n` +
-      `💰 Valor creditado: R$ ${formatarValor(valor).replace('R$ ', '')}\n` +
-      (bonusAplicado > 0
-        ? `🎁 Bônus de depósito: +R$ ${formatarValor(bonusAplicado).replace('R$ ', '')}\n`
-        : '') +
-      `💳 Saldo atual: R$ ${formatarValor(usuario.saldo).replace('R$ ', '')}\n` +
-      `💎 Bônus atual: R$ ${formatarValor(usuario.bonus || 0).replace('R$ ', '')}\n\n` +
+      `💰 Valor creditado: R$ ${valorNumerico(valor)}\n` +
+      (bonusAplicado > 0 ? `🎁 Bônus de depósito: +R$ ${valorNumerico(bonusAplicado)}\n` : '') +
+      `💳 Saldo atual: R$ ${valorNumerico(usuario.saldo)}\n` +
+      `💎 Bônus atual: R$ ${valorNumerico(usuario.bonus || 0)}\n\n` +
       `Obrigado por recarregar na ${pix.nome}! 🐶`;
 
     if (sock?.user && userJid) {
@@ -696,30 +700,22 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
   try {
     const pix = getPixRuntime();
 
-    // 1. Clique em "Adicionar Saldo" no menu principal
     if (buttonId === 'menu_adicionar_saldo') {
       const pendente = verificarPagamentoPendente(userJid);
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
       return enviarMenuPix(sock, jid);
     }
 
-    // 2. Menu PIX
-    if (buttonId === 'menu_pix') {
-      return enviarMenuPix(sock, jid);
-    }
+    if (buttonId === 'menu_pix') return enviarMenuPix(sock, jid);
 
-    // 3. Valores predefinidos (pix_valor_500, etc.)
     if (buttonId && buttonId.startsWith('pix_valor_')) {
       const valor = parseInt(buttonId.replace('pix_valor_', ''), 10);
-      if (isNaN(valor) || valor <= 0) {
-        return sock.sendMessage(jid, { text: '⚠️ Valor inválido.' });
-      }
+      if (isNaN(valor) || valor <= 0) return sock.sendMessage(jid, { text: '⚠️ Valor inválido.' });
       const pendente = verificarPagamentoPendente(userJid);
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
       return gerarEEnviarPix(sock, jid, userJid, valor);
     }
 
-    // 4. Digitar outro valor
     if (buttonId === 'pix_digitar_valor') {
       const pendente = verificarPagamentoPendente(userJid);
       if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
@@ -727,13 +723,11 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
       return enviarPedirValor(sock, jid);
     }
 
-    // 5. Cancelar pelo botão
     if (buttonId === 'pix_cancelar') {
       estadosUsuario.delete(userJid);
       return enviarCancelado(sock, jid);
     }
 
-    // 6. Texto digitado enquanto aguarda valor
     const estado = estadosUsuario.get(userJid);
     if (estado && estado.aguardandoValor && texto) {
       const textoLimpo = texto.trim().toLowerCase();
@@ -746,15 +740,13 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
       const valor = parseValor(texto);
       if (valor === null || valor < pix.valorMinimo || valor > pix.valorMaximo) {
         const tpl = getMsg('f2_valor_invalido', null);
-        const msg = tpl && painel4?.render
-          ? painel4.render(tpl, {
-              min: formatarValor(pix.valorMinimo).replace('R$ ', ''),
-              max: formatarValor(pix.valorMaximo).replace('R$ ', ''),
+        const msg = tpl
+          ? renderTemplate(tpl, {
+              min: valorNumerico(pix.valorMinimo),
+              max: valorNumerico(pix.valorMaximo),
             })
           : PIX_CONFIG.MSG_VALOR_INVALIDO(pix.valorMinimo, pix.valorMaximo);
-
         await sock.sendMessage(jid, { text: msg });
-        // Mantém aguardandoValor=true para o cliente tentar de novo
         return;
       }
 
@@ -764,12 +756,10 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
       return gerarEEnviarPix(sock, jid, userJid, valor);
     }
 
-    // 7. Menu principal
     if (buttonId === 'menu_principal') {
       return sock.sendMessage(jid, { text: '🏠 Retornando ao menu principal...' });
     }
 
-    // 8. Fallback
     if (buttonId) return enviarMenuPix(sock, jid);
 
   } catch (error) {
@@ -783,10 +773,10 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto,
 }
 
 // ============================================================================
-// EXPORTS
+// EXPORTS (Object.assign mantém referência estável em dependência circular)
 // ============================================================================
 
-module.exports = {
+Object.assign(module.exports, {
   processarFluxoAdicionarSaldo,
   enviarMenuPix,
   enviarPagamentoPendente,
@@ -797,10 +787,12 @@ module.exports = {
   cancelarPendente,
   gerarPixCode,
   gerarBannerPng,
+  getPixBanner,
   gerarIdPagamento,
   parseValor,
   formatarValor,
+  valorNumerico,
   pagamentosPendentes,
   estadosUsuario,
   PIX_CONFIG,
-};
+});
