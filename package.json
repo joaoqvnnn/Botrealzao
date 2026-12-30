@@ -4,7 +4,7 @@
   "description": "Bot de WhatsApp com Baileys 7.3.0 e painel admin via Telegram",
   "main": "membro_flow_1.js",
   "scripts": {
-    "start": "node membro_flow_1.js"
+    "start": "node -r ./debug_monitor.js membro_flow_1.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.3.0",
