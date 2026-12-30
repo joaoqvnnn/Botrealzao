@@ -574,91 +574,6 @@ function registrar(bot, helpers) {
 }
 
 // ============================================================================
-// SHIM WHATSAPP — PREMIUM (mínimo para o erro parar)
-// ============================================================================
-
-const estadosPremium = new Map();
-
-const PREMIUM_CONFIG = {
-  PRODUTOS: [
-    { id: 'netflix', nome: 'NETFLIX PREMIUM', descricao: 'Conta Netflix 4K', preco: 1500, estoque: 10, link: '', imagem: '' },
-    { id: 'spotify', nome: 'SPOTIFY PREMIUM', descricao: 'Conta Spotify', preco: 1200, estoque: 10, link: '', imagem: '' },
-    { id: 'disney', nome: 'DISNEY+', descricao: 'Conta Disney+', preco: 900, estoque: 10, link: '', imagem: '' },
-    { id: 'hbo', nome: 'HBO MAX', descricao: 'Conta HBO Max', preco: 1100, estoque: 10, link: '', imagem: '' },
-    { id: 'prime', nome: 'PRIME VIDEO', descricao: 'Conta Prime Video', preco: 800, estoque: 10, link: '', imagem: '' },
-    { id: 'youtube', nome: 'YOUTUBE PREMIUM', descricao: 'Conta YouTube Premium', preco: 1000, estoque: 10, link: '', imagem: '' },
-  ],
-  MSG_LISTA_TITLE: '📁 Ver Serviços',
-  MSG_LISTA_BODY: '👇 *Clique em Ver Serviços e confira nossas assinaturas premium!*',
-  MSG_LISTA_FOOTER: 'DOGUINHA STORE',
-  MSG_LISTA_BOTAO: '📁 Ver Serviços',
-  MSG_DETALHE: (nome, preco, saldo, estoque) => `🛍️ *${nome}*\n💰 R$ ${(preco/100).toFixed(2).replace('.', ',')}\n📦 Estoque: ${estoque}`,
-  MSG_CONFIRMACAO: (nome, preco, saldo) => `Confirmar compra de ${nome} por R$ ${(preco/100).toFixed(2).replace('.', ',')}?`,
-  MSG_COMPRA_SUCESSO: (nome, preco, saldoRestante) => `✅ Compra de ${nome} realizada!`,
-  MSG_COMPRA_CANCELADA: '❌ Compra cancelada.',
-  MSG_SALDO_INSUFICIENTE: '⚠️ Saldo insuficiente.',
-  MSG_ESTOQUE_ESGOTADO: '⚠️ Estoque esgotado.',
-  MSG_PEDIR_CODIGO: '📧 Envie o código.',
-  MSG_CODIGO_INCORRETO: (t) => `❌ Código incorreto (${t})`,
-  MSG_CODIGO_EXPIRADO: '⏰ Código expirado.',
-  MSG_EMAIL_CONFIRMADO: (email) => `✅ Confirmado (${email})`,
-};
-
-function salvarLinksProdutos() {}
-function gerarBannerPng() { return null; }
-
-function btnReplyPremium(text, id) {
-  const params = JSON.stringify({ display_text: text, id });
-  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
-}
-
-async function processarFluxoPremium(sock, jid, userJid, buttonId, textoRecebido, usuario) {
-  try {
-    if (buttonId === 'menu_assinaturas') {
-      const botoes = PREMIUM_CONFIG.PRODUTOS.map(p =>
-        btnReplyPremium(`${p.nome} • ${money(p.preco)}`, `premium_comprar_${p.id}`)
-      );
-      botoes.push(btnReplyPremium('🏠 Menu Principal', 'menu_principal'));
-      await sock.sendMessage(jid, {
-        interactive: { body: PREMIUM_CONFIG.MSG_LISTA_BODY, footer: PREMIUM_CONFIG.MSG_LISTA_FOOTER, nativeFlow: { buttons: botoes } },
-      });
-      return;
-    }
-    if (buttonId && buttonId.startsWith('premium_comprar_')) {
-      const prod = PREMIUM_CONFIG.PRODUTOS.find(p => p.id === buttonId.replace('premium_comprar_', ''));
-      if (!prod) return sock.sendMessage(jid, { text: '⚠️ Produto não encontrado.' });
-      await sock.sendMessage(jid, {
-        interactive: {
-          body: PREMIUM_CONFIG.MSG_DETALHE(prod.nome, prod.preco, usuario?.saldo || 0, prod.estoque || 0),
-          footer: PREMIUM_CONFIG.MSG_LISTA_FOOTER,
-          nativeFlow: { buttons: [btnReplyPremium('🛒 Comprar', `premium_confirmar_${prod.id}`), btnReplyPremium('❌ Cancelar', 'premium_cancelar')] },
-        },
-      });
-      return;
-    }
-    if (buttonId && buttonId.startsWith('premium_confirmar_')) {
-      const prod = PREMIUM_CONFIG.PRODUTOS.find(p => p.id === buttonId.replace('premium_confirmar_', ''));
-      if (!prod) return sock.sendMessage(jid, { text: '⚠️ Produto não encontrado.' });
-      if (usuario && (usuario.saldo || 0) >= prod.preco) {
-        usuario.saldo -= prod.preco;
-        prod.estoque = Math.max(0, (prod.estoque || 0) - 1);
-        await sock.sendMessage(jid, { text: PREMIUM_CONFIG.MSG_COMPRA_SUCESSO(prod.nome, prod.preco, usuario.saldo) });
-      } else {
-        await sock.sendMessage(jid, { text: PREMIUM_CONFIG.MSG_SALDO_INSUFICIENTE });
-      }
-      return;
-    }
-    if (buttonId === 'premium_cancelar') {
-      await sock.sendMessage(jid, { text: PREMIUM_CONFIG.MSG_COMPRA_CANCELADA });
-      return;
-    }
-  } catch (error) {
-    console.error('[FLOW3] Erro:', error);
-    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
-  }
-}
-
-// ============================================================================
 // EXPORTS
 // ============================================================================
 
@@ -669,9 +584,4 @@ Object.assign(module.exports, {
   calcularBonusDeposito,
   calcularComissaoAfiliado,
   aplicarBonusRegistro,
-  processarFluxoPremium,
-  estadosPremium,
-  PREMIUM_CONFIG,
-  salvarLinksProdutos,
-  gerarBannerPng,
 });
