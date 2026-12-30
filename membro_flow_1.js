@@ -1,7 +1,6 @@
 // membro_flow_1.js
 // ============================================================================
-// PONTO DE ENTRADA PRINCIPAL DO BOT
-// Fluxos 1-6 + Painéis Admin 1-6 + Pairing via Telegram + Render
+// FLUXO 1 — PONTO DE ENTRADA PRINCIPAL DO BOT
 // ============================================================================
 
 const dns = require('dns');
@@ -17,14 +16,14 @@ const {
   isJidNewsletter,
   fetchLatestBaileysVersion,
 } = require('@whiskeysockets/baileys');
-const { Telegraf } = require('telegraf');
+const { Telegraf, Markup } = require('telegraf');
 const pino = require('pino');
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-// Fluxos do membro
+// Fluxos
 const flow2 = require('./membro_flow_2');
 const flow3 = require('./membro_flow_3');
 const flow4 = require('./membro_flow_4');
@@ -33,15 +32,23 @@ const flow6 = require('./membro_flow_6');
 
 // Admin
 const adminStore = require('./admin_store');
-const painel1 = require('./painel_flow_1');
-const painel2 = require('./painel_flow_2');
-const painel3 = require('./painel_flow_3');
-const painel4 = require('./painel_flow_4');
-const painel5 = require('./painel_flow_5');
-const painel6 = require('./painel_flow_6');
+
+function safeRequire(mod) {
+  try { return require(mod); }
+  catch (e) {
+    console.warn(`[BOOT] Falha ao carregar ${mod}: ${e.code || e.message}`);
+    return null;
+  }
+}
+const painel1 = safeRequire('./painel_flow_1');
+const painel2 = safeRequire('./painel_flow_2');
+const painel3 = safeRequire('./painel_flow_3');
+const painel4 = safeRequire('./painel_flow_4');
+const painel5 = safeRequire('./painel_flow_5');
+const painel6 = safeRequire('./painel_flow_6');
 
 // ============================================================================
-// VARIÁVEIS DE AMBIENTE
+// AMBIENTE
 // ============================================================================
 const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info_baileys';
 const USE_PAIRING_CODE = process.env.USE_PAIRING_CODE === 'true';
@@ -54,7 +61,7 @@ const CONFIG_FILE = path.join(AUTH_FOLDER, 'config_links.json');
 const USUARIOS_FILE = path.join(AUTH_FOLDER, 'usuarios.json');
 
 // ============================================================================
-// CONFIGURAÇÕES GLOBAIS
+// CONFIG
 // ============================================================================
 const CONFIG = {
   CANAL_JID: process.env.CANAL_JID || '',
@@ -106,71 +113,50 @@ const CONFIG = {
 };
 
 // ============================================================================
-// ESTADO EM MEMÓRIA
+// ESTADO
 // ============================================================================
 const usuarios = new Map();
 const usuariosPorNumero = new Map();
-
 let sockGlobal = null;
 let tgBot = null;
 let tgBotIniciando = false;
 
 // ============================================================================
-// PERSISTÊNCIA: LINKS
+// PERSISTÊNCIA DE LINKS
 // ============================================================================
-
 function carregarConfigLinks() {
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-      if (data.CANAL_LINK) CONFIG.CANAL_LINK = data.CANAL_LINK;
-      if (data.GRUPO_LINK) CONFIG.GRUPO_LINK = data.GRUPO_LINK;
-      if (data.CANAL_JID) CONFIG.CANAL_JID = data.CANAL_JID;
-      if (data.GRUPO_JID) CONFIG.GRUPO_JID = data.GRUPO_JID;
-      if (data.CANAL_MODO) CONFIG.CANAL_MODO = data.CANAL_MODO;
-      if (data.FLOW_AVISO_ID) CONFIG.FLOW_AVISO_ID = data.FLOW_AVISO_ID;
-      if (data.FLOW_BANNER_URL) CONFIG.FLOW_BANNER_URL = data.FLOW_BANNER_URL;
-
+      Object.assign(CONFIG, data);
       if (flow6?.SEGURANCA_CONFIG) {
         if (CONFIG.FLOW_AVISO_ID) flow6.SEGURANCA_CONFIG.FLOW_AVISO_ID = CONFIG.FLOW_AVISO_ID;
         if (CONFIG.FLOW_BANNER_URL) flow6.SEGURANCA_CONFIG.FLOW_BANNER_URL = CONFIG.FLOW_BANNER_URL;
       }
       console.log('[CONFIG] Links carregados.');
     }
-  } catch (e) {
-    console.warn('[CONFIG] Erro ao carregar config_links.json:', e.message);
-  }
+  } catch (e) { console.warn('[CONFIG] Erro ao carregar:', e.message); }
 }
 
 function salvarConfigLinks() {
   try {
     const dir = path.dirname(CONFIG_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(
-      CONFIG_FILE,
-      JSON.stringify(
-        {
-          CANAL_LINK: CONFIG.CANAL_LINK,
-          GRUPO_LINK: CONFIG.GRUPO_LINK,
-          CANAL_JID: CONFIG.CANAL_JID,
-          GRUPO_JID: CONFIG.GRUPO_JID,
-          CANAL_MODO: CONFIG.CANAL_MODO,
-          FLOW_AVISO_ID: CONFIG.FLOW_AVISO_ID,
-          FLOW_BANNER_URL: CONFIG.FLOW_BANNER_URL,
-        },
-        null,
-        2
-      )
-    );
-  } catch (e) {
-    console.warn('[CONFIG] Erro ao salvar config_links.json:', e.message);
-  }
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({
+      CANAL_LINK: CONFIG.CANAL_LINK,
+      GRUPO_LINK: CONFIG.GRUPO_LINK,
+      CANAL_JID: CONFIG.CANAL_JID,
+      GRUPO_JID: CONFIG.GRUPO_JID,
+      CANAL_MODO: CONFIG.CANAL_MODO,
+      FLOW_AVISO_ID: CONFIG.FLOW_AVISO_ID,
+      FLOW_BANNER_URL: CONFIG.FLOW_BANNER_URL,
+    }, null, 2));
+  } catch (e) { console.warn('[CONFIG] Erro ao salvar:', e.message); }
 }
 
 // ============================================================================
-// PERSISTÊNCIA: USUÁRIOS
+// PERSISTÊNCIA DE USUÁRIOS
 // ============================================================================
-
 function carregarUsuarios() {
   try {
     if (fs.existsSync(USUARIOS_FILE)) {
@@ -181,7 +167,6 @@ function carregarUsuarios() {
         if (!Array.isArray(u.compras)) u.compras = [];
         if (typeof u.banned !== 'boolean') u.banned = false;
         usuarios.set(jid, u);
-
         if (u.numero) usuariosPorNumero.set(String(u.numero).replace(/\D/g, ''), jid);
         for (const id of u.identidades) {
           const p = String(id).split('@')[0].split(':')[0];
@@ -190,9 +175,7 @@ function carregarUsuarios() {
       }
       console.log(`[USUARIOS] ${usuarios.size} usuário(s) carregado(s).`);
     }
-  } catch (e) {
-    console.warn('[USUARIOS] Erro ao carregar usuarios.json:', e.message);
-  }
+  } catch (e) { console.warn('[USUARIOS] Erro ao carregar:', e.message); }
 }
 
 function salvarUsuarios() {
@@ -204,15 +187,12 @@ function salvarUsuarios() {
       obj[jid] = { ...u, identidades: Array.from(u.identidades || [jid]) };
     }
     fs.writeFileSync(USUARIOS_FILE, JSON.stringify(obj, null, 2));
-  } catch (e) {
-    console.warn('[USUARIOS] Erro ao salvar usuarios.json:', e.message);
-  }
+  } catch (e) { console.warn('[USUARIOS] Erro ao salvar:', e.message); }
 }
 
 // ============================================================================
-// RESOLUÇÃO DE LID -> PN (NÚMERO REAL)
+// LID -> PN
 // ============================================================================
-
 async function resolverPnDeLid(sock, lidJid) {
   if (!lidJid || !String(lidJid).includes('@lid')) return null;
   try {
@@ -232,9 +212,8 @@ async function resolverPnDeLid(sock, lidJid) {
 }
 
 // ============================================================================
-// UTILITÁRIOS DE USUÁRIO
+// USUÁRIOS
 // ============================================================================
-
 function criarRegistroUsuario(userJid, pushName = 'Usuário') {
   const parte = (userJid || '').split('@')[0].split(':')[0];
   const isPn = /^\d{10,13}$/.test(parte) && String(userJid).endsWith('@s.whatsapp.net');
@@ -243,7 +222,7 @@ function criarRegistroUsuario(userJid, pushName = 'Usuário') {
     nome: pushName,
     numero: isPn ? parte : null,
     chatJid: userJid,
-    saldo: 100, // R$ 1,00 inicial de teste (ajuste para 0 se quiser)
+    saldo: 100,
     bonus: 0,
     comissoes: 0,
     cargo: 'Cliente',
@@ -255,14 +234,10 @@ function criarRegistroUsuario(userJid, pushName = 'Usuário') {
   };
 }
 
-/**
- * Cria usuário novo com bônus de registro e incrementa estatística.
- * Usado apenas no recebimento de mensagens reais no WhatsApp.
- */
 function obterUsuarioComBonus(userJid, pushName = 'Usuário') {
   if (!usuarios.has(userJid)) {
     const novo = criarRegistroUsuario(userJid, pushName);
-    try { painel3.aplicarBonusRegistro(novo); } catch (_) {}
+    try { painel3?.aplicarBonusRegistro?.(novo); } catch (_) {}
     usuarios.set(userJid, novo);
     try { adminStore.registrarUsuario(); } catch (_) {}
   }
@@ -279,7 +254,6 @@ function obterUsuario(userJid, pushName = 'Usuário') {
 function extrairIdentidadesMensagem(msg) {
   const ids = new Set();
   const numeros = new Set();
-
   const candidatos = [
     msg.key?.remoteJidAlt,
     msg.key?.participantAlt,
@@ -297,22 +271,16 @@ function extrairIdentidadesMensagem(msg) {
       if (/^\d{8,15}$/.test(parte)) numeros.add(parte);
     } catch (_) {}
   }
-
-  const idsArr = Array.from(ids);
-  idsArr.sort((a, b) => {
+  const idsArr = Array.from(ids).sort((a, b) => {
     const aPn = a.endsWith('@s.whatsapp.net');
     const bPn = b.endsWith('@s.whatsapp.net');
-    if (aPn && !bPn) return -1;
-    if (!aPn && bPn) return 1;
-    return 0;
+    return aPn && !bPn ? -1 : (!aPn && bPn ? 1 : 0);
   });
-
   return { ids: idsArr, numeros: Array.from(numeros) };
 }
 
 function resolverOuCriarUsuario(jidChat, identidades, pushName) {
   let userKeyExistente = null;
-
   for (const id of identidades.ids) {
     if (usuarios.has(id)) { userKeyExistente = id; break; }
   }
@@ -324,25 +292,21 @@ function resolverOuCriarUsuario(jidChat, identidades, pushName) {
       }
     }
   }
-
   const pnId = identidades.ids.find(i => i.endsWith('@s.whatsapp.net'));
   const chaveCanonica = userKeyExistente || pnId || jidChat;
   const isNovo = !usuarios.has(chaveCanonica);
-
   const usuario = isNovo
     ? obterUsuarioComBonus(chaveCanonica, pushName || 'Usuário')
     : usuarios.get(chaveCanonica);
 
   if (pushName) usuario.nome = pushName;
   usuario.chatJid = jidChat;
-
   for (const id of identidades.ids) usuario.identidades.add(id);
 
   const pnNumero = pnId
     ? pnId.split('@')[0].split(':')[0]
     : identidades.numeros.find(n => /^55\d{10,11}$/.test(n)) ||
-      identidades.numeros.find(n => /^\d{10,13}$/.test(n)) ||
-      null;
+      identidades.numeros.find(n => /^\d{10,13}$/.test(n)) || null;
 
   if (pnNumero && (!usuario.numero || /^\d{14,}$/.test(String(usuario.numero)))) {
     usuario.numero = pnNumero;
@@ -357,18 +321,15 @@ function resolverOuCriarUsuario(jidChat, identidades, pushName) {
   if (chaveCanonica !== jidChat && !usuarios.has(jidChat)) {
     usuariosPorNumero.set(jidChat.split('@')[0].split(':')[0], chaveCanonica);
   }
-
   return { usuario, chaveCanonica, isNovo };
 }
 
 // ============================================================================
-// EXTRAÇÃO DE MENSAGEM
+// EXTRAÇÃO
 // ============================================================================
-
 function extrairButtonId(msg) {
   const m = msg.message;
   if (!m) return null;
-
   if (m.buttonsResponseMessage?.selectedButtonId) return m.buttonsResponseMessage.selectedButtonId;
   if (m.listResponseMessage?.singleSelectReply?.selectedRowId) return m.listResponseMessage.singleSelectReply.selectedRowId;
   if (m.templateButtonReplyMessage?.selectedId) return m.templateButtonReplyMessage.selectedId;
@@ -408,15 +369,13 @@ function extrairTexto(msg) {
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.buttonsResponseMessage?.selectedDisplayText ||
-    m.listResponseMessage?.title ||
-    ''
+    m.listResponseMessage?.title || ''
   );
 }
 
 // ============================================================================
-// RESOLUÇÃO DE LINKS -> JIDs
+// LINKS -> JIDs
 // ============================================================================
-
 function extrairCodigoDoLink(link, tipo) {
   if (!link) return null;
   if (tipo === 'grupo') {
@@ -432,7 +391,7 @@ function extrairCodigoDoLink(link, tipo) {
 
 async function resolverJidGrupo(sock, link) {
   const codigo = extrairCodigoDoLink(link, 'grupo');
-  if (!codigo) throw new Error('Link de grupo inválido. Use https://chat.whatsapp.com/...');
+  if (!codigo) throw new Error('Link de grupo inválido.');
   const info = await sock.groupGetInviteInfo(codigo);
   if (!info?.id) throw new Error('Não foi possível obter o JID do grupo.');
   return info.id;
@@ -440,7 +399,7 @@ async function resolverJidGrupo(sock, link) {
 
 async function resolverJidCanal(sock, link) {
   const codigo = extrairCodigoDoLink(link, 'canal');
-  if (!codigo) throw new Error('Link de canal inválido. Use https://whatsapp.com/channel/...');
+  if (!codigo) throw new Error('Link de canal inválido.');
   if (typeof sock.newsletterMetadata === 'function') {
     try {
       const meta = await sock.newsletterMetadata('invite', codigo);
@@ -451,23 +410,18 @@ async function resolverJidCanal(sock, link) {
       if (meta?.id) return meta.id;
     } catch (_) {}
   }
-  throw new Error(
-    'Não foi possível resolver o JID do canal pelo link.\n' +
-    'Use /setcanaljid <JID> (ex: 1203630xxxx@newsletter).'
-  );
+  throw new Error('Não foi possível resolver o JID do canal pelo link. Use /setcanaljid <JID>.');
 }
 
 // ============================================================================
-// VERIFICAÇÃO DE PARTICIPAÇÃO
+// PARTICIPAÇÃO
 // ============================================================================
-
 function montarConjuntosUsuario(identidades, usuario) {
   const ids = new Set();
   const nums = new Set();
   const listaIds = [...(identidades?.ids || []), ...(usuario?.identidades ? Array.from(usuario.identidades) : [])];
   const listaNums = [...(identidades?.numeros || [])];
   if (usuario?.numero) listaNums.push(String(usuario.numero));
-
   for (const i of listaIds) {
     try { ids.add(jidNormalizedUser(i)); } catch (_) {}
     const p = (String(i).split('@')[0] || '').split(':')[0];
@@ -498,21 +452,16 @@ async function verificarParticipacao(sock, identidades, usuario = null) {
   if (CONFIG.GRUPO_JID) {
     try {
       const grupos = await sock.groupFetchAllParticipating();
-      debug.totalGruposBot = Object.keys(grupos || {}).length;
-      debug.grupoJidConfigurado = CONFIG.GRUPO_JID;
       const metadata = grupos[CONFIG.GRUPO_JID];
       if (!metadata) {
-        debug.erroGrupo = 'Bot não está no grupo configurado (ou JID errado).';
+        debug.erroGrupo = 'Bot não está no grupo configurado.';
       } else {
         const participantes = metadata.participants || [];
-        debug.totalMembrosGrupo = participantes.length;
         noGrupo = participantes.some(p => participanteCorresponde(p, alvo));
         debug.usuarioNoGrupo = noGrupo;
       }
     } catch (e) { debug.erroGrupo = e.message; }
-  } else {
-    debug.erroGrupo = 'GRUPO_JID não configurado.';
-  }
+  } else { debug.erroGrupo = 'GRUPO_JID não configurado.'; }
 
   if (CONFIG.CANAL_MODO === 'liberado') {
     noCanal = true;
@@ -522,7 +471,6 @@ async function verificarParticipacao(sock, identidades, usuario = null) {
       try {
         const res = await sock.newsletterFollowers(CONFIG.CANAL_JID);
         const followersList = res?.followers || res || [];
-        debug.canalFollowersCount = Array.isArray(followersList) ? followersList.length : 0;
         if (Array.isArray(followersList) && followersList.length > 0) {
           noCanal = followersList.some(f => {
             const cand = [f?.jid, f?.id, f?.phoneNumber, f?.lid].filter(Boolean);
@@ -535,138 +483,78 @@ async function verificarParticipacao(sock, identidades, usuario = null) {
           });
           debug.canalCheck = 'newsletterFollowers';
         } else {
-          debug.erroFollowers = 'Lista de seguidores vazia.';
+          debug.erroFollowers = 'Lista vazia.';
         }
       } catch (e) { debug.erroFollowers = e.message; }
-    } else {
-      debug.erroFollowers = 'newsletterFollowers indisponível nesta versão do Baileys.';
-    }
+    } else { debug.erroFollowers = 'newsletterFollowers indisponível'; }
+
     if (!noCanal && CONFIG.CANAL_MODO === 'auto') {
       noCanal = true;
       debug.canalCheck = 'fallback_auto';
-      debug.aviso = 'Fallback auto ativo (Baileys sem suporte a newsletterFollowers).';
-    }
-    if (!noCanal && CONFIG.CANAL_MODO === 'strict') {
-      debug.canalModo = 'strict';
-      if (!debug.erroCanal) debug.erroCanal = 'Modo strict: usuário não confirmado no canal.';
     }
   } else {
     if (CONFIG.CANAL_MODO === 'auto' || CONFIG.CANAL_MODO === 'liberado') {
       noCanal = true;
       debug.canalCheck = 'sem_jid_fallback_auto';
-    } else {
-      debug.erroCanal = 'CANAL_JID não configurado.';
     }
   }
-
   return { noCanal, noGrupo, debug };
 }
 
 // ============================================================================
-// HELPERS DE BOTÃO (compatíveis com iOS + labels dinâmicos do painel 4)
+// BOTÕES
 // ============================================================================
-
 function btnReply(text, id) {
   const label = painel4?.obterLabelBotao?.(id, text) || text;
   const params = JSON.stringify({ display_text: label, id });
-  return {
-    type: 'quick_reply',
-    name: 'quick_reply',
-    text: label,
-    id,
-    buttonParamsJson: params,
-    paramsJson: params,
-  };
+  return { type: 'quick_reply', name: 'quick_reply', text: label, id, buttonParamsJson: params, paramsJson: params };
 }
 
 function btnUrl(text, url) {
   const label = painel4?.obterLabelBotao?.(text, text) || text;
   const params = JSON.stringify({ display_text: label, url, merchant_url: url });
-  return {
-    type: 'cta_url',
-    name: 'cta_url',
-    text: label,
-    url,
-    buttonParamsJson: params,
-    paramsJson: params,
-  };
+  return { type: 'cta_url', name: 'cta_url', text: label, url, buttonParamsJson: params, paramsJson: params };
 }
 
 function montarBotoesAcesso() {
   const botoes = [];
-  if (CONFIG.CANAL_LINK) {
-    botoes.push({
-      type: 'cta_url',
-      name: 'cta_url',
-      text: painel4?.obterLabelBotao?.('btn_entrar_canal', '📢 Entrar no Canal') || '📢 Entrar no Canal',
-      url: CONFIG.CANAL_LINK,
-      buttonParamsJson: JSON.stringify({ display_text: '📢 Entrar no Canal', url: CONFIG.CANAL_LINK, merchant_url: CONFIG.CANAL_LINK }),
-      paramsJson: JSON.stringify({ display_text: '📢 Entrar no Canal', url: CONFIG.CANAL_LINK, merchant_url: CONFIG.CANAL_LINK }),
-    });
-  }
-  if (CONFIG.GRUPO_LINK) {
-    botoes.push({
-      type: 'cta_url',
-      name: 'cta_url',
-      text: painel4?.obterLabelBotao?.('btn_entrar_grupo', '👥 Entrar no Grupo') || '👥 Entrar no Grupo',
-      url: CONFIG.GRUPO_LINK,
-      buttonParamsJson: JSON.stringify({ display_text: '👥 Entrar no Grupo', url: CONFIG.GRUPO_LINK, merchant_url: CONFIG.GRUPO_LINK }),
-      paramsJson: JSON.stringify({ display_text: '👥 Entrar no Grupo', url: CONFIG.GRUPO_LINK, merchant_url: CONFIG.GRUPO_LINK }),
-    });
-  }
+  if (CONFIG.CANAL_LINK) botoes.push(btnUrl('📢 Entrar no Canal', CONFIG.CANAL_LINK));
+  if (CONFIG.GRUPO_LINK) botoes.push(btnUrl('👥 Entrar no Grupo', CONFIG.GRUPO_LINK));
   botoes.push(btnReply('✅ Verificar Participação', 'verificar_participacao'));
   return botoes;
 }
 
 // ============================================================================
-// ENVIO DE MENSAGENS
+// ENVIO
 // ============================================================================
-
 async function enviarAcessoRestrito(sock, jid) {
   if (!CONFIG.CANAL_LINK && !CONFIG.GRUPO_LINK && !CONFIG.CANAL_JID && !CONFIG.GRUPO_JID) {
     await sock.sendMessage(jid, { text: CONFIG.MSG_LINKS_NAO_CONFIGURADOS });
     return;
   }
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONFIG.MSG_ACESSO_RESTRITO,
-      footer: CONFIG.LOJA_NOME,
-      nativeFlow: { buttons: montarBotoesAcesso() },
-    },
+    interactive: { body: CONFIG.MSG_ACESSO_RESTRITO, footer: CONFIG.LOJA_NOME, nativeFlow: { buttons: montarBotoesAcesso() } },
   });
 }
 
 async function enviarNaoInscrito(sock, jid, faltando = { canal: true, grupo: true }) {
   await sock.sendMessage(jid, {
-    interactive: {
-      body: CONFIG.MSG_NAO_INSCRITO(faltando),
-      footer: CONFIG.LOJA_NOME,
-      nativeFlow: { buttons: montarBotoesAcesso() },
-    },
+    interactive: { body: CONFIG.MSG_NAO_INSCRITO(faltando), footer: CONFIG.LOJA_NOME, nativeFlow: { buttons: montarBotoesAcesso() } },
   });
 }
 
 async function enviarMenuPrincipal(sock, jid, usuario) {
   const texto = CONFIG.MSG_BEM_VINDO(usuario.nome, usuario.numero || '-', usuario.saldo || 0);
   const botoes = CONFIG.BOTOES_MENU.map(b => btnReply(b.text, b.id));
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: texto,
-      footer: CONFIG.LOJA_NOME,
-      nativeFlow: { buttons: botoes },
-    },
-  });
+  await sock.sendMessage(jid, { interactive: { body: texto, footer: CONFIG.LOJA_NOME, nativeFlow: { buttons: botoes } } });
 }
 
 // ============================================================================
-// ROTEADOR PRINCIPAL
+// ROTEADOR
 // ============================================================================
-
 async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msgKey, usuario) {
   if (buttonId === 'verificar_participacao') {
     const { noCanal, noGrupo, debug } = await verificarParticipacao(sock, identidades, usuario);
-    console.log('[PARTICIPAÇÃO]', { userJid, noCanal, noGrupo, debug });
-
     if (noCanal && noGrupo) {
       usuario.verificado = true;
       flow6.participacaoEstado.set(userJid, { verificado: true, ultimaVerificacao: Date.now() });
@@ -675,81 +563,52 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     } else {
       await enviarNaoInscrito(sock, jid, { canal: !noCanal, grupo: !noGrupo });
       if (tgBot && OWNER_TELEGRAM_ID) {
-        tgBot.telegram
-          .sendMessage(
-            OWNER_TELEGRAM_ID,
-            `🔎 *Verificação falhou*\nUsuário: ${usuario.numero || usuario.nome}\nCanal OK: ${noCanal ? '✅' : '❌'}\nGrupo OK: ${noGrupo ? '✅' : '❌'}\n\n\`${JSON.stringify(debug, null, 2).slice(0, 2500)}\``,
-            { parse_mode: 'Markdown' }
-          )
-          .catch(() => {});
+        tgBot.telegram.sendMessage(
+          OWNER_TELEGRAM_ID,
+          `🔎 *Verificação falhou*\nUsuário: ${usuario.numero || usuario.nome}\nCanal OK: ${noCanal ? '✅' : '❌'}\nGrupo OK: ${noGrupo ? '✅' : '❌'}\n\n\`${JSON.stringify(debug).slice(0, 1500)}\``,
+          { parse_mode: 'Markdown' }
+        ).catch(() => {});
       }
     }
     return;
   }
 
-  if (buttonId === 'menu_principal') {
-    return enviarMenuPrincipal(sock, jid, usuario);
-  }
+  if (buttonId === 'menu_principal') return enviarMenuPrincipal(sock, jid, usuario);
 
-  // Fluxo 2 — PIX
-  if (
-    buttonId === 'menu_adicionar_saldo' ||
-    (buttonId && buttonId.startsWith('pix_')) ||
-    buttonId === 'menu_pix'
-  ) {
+  if (buttonId === 'menu_adicionar_saldo' || (buttonId && buttonId.startsWith('pix_')) || buttonId === 'menu_pix') {
     return flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey);
   }
   if (!buttonId && texto && flow2.estadosUsuario?.get?.(userJid)?.aguardandoValor) {
     return flow2.processarFluxoAdicionarSaldo(sock, jid, userJid, null, texto, msgKey);
   }
 
-  // Fluxo 3 — Premium
-  if (
-    buttonId === 'menu_assinaturas' ||
-    (buttonId && buttonId.startsWith('premium_'))
-  ) {
+  if (buttonId === 'menu_assinaturas' || (buttonId && buttonId.startsWith('premium_'))) {
     return flow3.processarFluxoPremium(sock, jid, userJid, buttonId, texto, usuario);
   }
-  if (
-    !buttonId && texto &&
-    (flow3.estadosPremium?.get?.(userJid)?.aguardandoCampoCredenciais ||
-     flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo)
-  ) {
+  if (!buttonId && texto &&
+      (flow3.estadosPremium?.get?.(userJid)?.aguardandoCampoCredenciais ||
+       flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo)) {
     return flow3.processarFluxoPremium(sock, jid, userJid, null, texto, usuario);
   }
 
-  // Fluxo 4 — Conta & Bônus
-  if (
-    buttonId === 'menu_minha_conta' ||
-    (buttonId && buttonId.startsWith('conta_'))
-  ) {
+  if (buttonId === 'menu_minha_conta' || (buttonId && buttonId.startsWith('conta_'))) {
     return flow4.processarFluxoConta(sock, jid, userJid, buttonId, texto, usuario);
   }
   if (!buttonId && texto && flow4.estadosBonus?.get?.(userJid)?.aguardandoValorBonus) {
     return flow4.processarFluxoConta(sock, jid, userJid, null, texto, usuario);
   }
 
-  // Fluxo 5 — Associados & Suporte
-  if (
-    buttonId === 'menu_associados' ||
-    buttonId === 'menu_suporte' ||
-    (buttonId && buttonId.startsWith('associados_'))
-  ) {
+  if (buttonId === 'menu_associados' || buttonId === 'menu_suporte' || (buttonId && buttonId.startsWith('associados_'))) {
     return flow5.processarFluxoAssociados(sock, jid, userJid, buttonId, texto, usuario);
   }
   if (!buttonId && texto && flow5.estadosAssociados?.get?.(userJid)?.aguardandoValorComissao) {
     return flow5.processarFluxoAssociados(sock, jid, userJid, null, texto, usuario);
   }
 
-  // Fluxo 6 — Avisos & Segurança
-  if (
-    buttonId === 'menu_aviso_estoque' ||
-    (buttonId && buttonId.startsWith('aviso_'))
-  ) {
+  if (buttonId === 'menu_aviso_estoque' || (buttonId && buttonId.startsWith('aviso_'))) {
     return flow6.processarFluxoSeguranca(sock, jid, userJid, buttonId, texto, usuario);
   }
 
-  // Fallbacks
   if (!buttonId && texto) return enviarMenuPrincipal(sock, jid, usuario);
   if (buttonId) {
     await sock.sendMessage(jid, { text: '⚠️ Opção não reconhecida. Retornando ao menu...' });
@@ -758,20 +617,17 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
 }
 
 // ============================================================================
-// HANDLER DE MENSAGENS WHATSAPP
+// PROCESSAR MENSAGEM
 // ============================================================================
-
 async function processarMensagem(sock, msg) {
   try {
     if (!msg.message || msg.key.fromMe) return;
     const jid = msg.key.remoteJid;
-    if (!jid) return;
-    if (isJidGroup(jid) || isJidNewsletter(jid)) return;
+    if (!jid || isJidGroup(jid) || isJidNewsletter(jid)) return;
 
     const identidades = extrairIdentidadesMensagem(msg);
     const pushName = msg.pushName || 'Usuário';
 
-    // Resolve LID -> PN se necessário
     const temPn = identidades.ids.some(i => i.endsWith('@s.whatsapp.net'));
     if (!temPn) {
       const lidId = identidades.ids.find(i => i.endsWith('@lid')) || jid;
@@ -779,56 +635,39 @@ async function processarMensagem(sock, msg) {
       if (pnResolvido) {
         identidades.ids.unshift(pnResolvido);
         const pnNum = pnResolvido.split('@')[0].split(':')[0];
-        if (/^\d{10,13}$/.test(pnNum) && !identidades.numeros.includes(pnNum)) {
-          identidades.numeros.unshift(pnNum);
-        }
+        if (/^\d{10,13}$/.test(pnNum) && !identidades.numeros.includes(pnNum)) identidades.numeros.unshift(pnNum);
       }
     }
 
     const { usuario, chaveCanonica: userJid } = resolverOuCriarUsuario(jid, identidades, pushName);
 
-    // Digitando...
-    try {
-      await sock.sendPresenceUpdate('composing', jid);
-      await delay(400);
-    } catch (_) {}
+    try { await sock.sendPresenceUpdate('composing', jid); await delay(400); } catch (_) {}
 
-    // ---------- Banido ----------
     if (usuario.banned) {
-      try { await sock.sendMessage(jid, { text: '🚫 *Você foi banido deste bot.*\n\nSe acredita que foi um erro, entre em contato com o suporte.' }); } catch (_) {}
+      try { await sock.sendMessage(jid, { text: '🚫 *Você foi banido deste bot.*' }); } catch (_) {}
       try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
       return;
     }
 
-    // ---------- Vencimento do bot ----------
     if (painel6?.botVencido?.()) {
-      try {
-        await sock.sendMessage(jid, {
-          text: `⚠️ *BOT EXPIRADO*\n\nEste bot expirou em ${painel6.textoVencimento?.() || 'data passada'}.\n\nEntre em contato com o suporte.`,
-        });
-      } catch (_) {}
+      try { await sock.sendMessage(jid, { text: `⚠️ *BOT EXPIRADO*\n\nExpirou em ${painel6.textoVencimento?.() || '-'}.` }); } catch (_) {}
       try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
       return;
     }
 
-    // ---------- Manutenção ----------
     const adminCfg = adminStore.getConfig();
     if (adminCfg?.loja?.manutencao) {
-      try {
-        await sock.sendMessage(jid, { text: adminCfg.loja.mensagemManutencao || '🛠️ Em manutenção.' });
-      } catch (_) {}
+      try { await sock.sendMessage(jid, { text: adminCfg.loja.mensagemManutencao || '🛠️ Em manutenção.' }); } catch (_) {}
       try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
       return;
     }
 
-    // ---------- Rate limit ----------
     const { bloqueado, tempoRestante } = flow6.verificarRateLimit(userJid);
     if (bloqueado) {
       try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
       return flow6.enviarBloqueioTemporario(sock, jid, tempoRestante);
     }
 
-    // ---------- Verificação contínua ----------
     if (usuario.verificado) {
       const estadoPart = flow6.participacaoEstado.get(userJid);
       const agora = Date.now();
@@ -846,7 +685,6 @@ async function processarMensagem(sock, msg) {
       }
     }
 
-    // ---------- Resposta de Flow ----------
     const flowPayload = extrairRespostaFlow(msg);
     if (flowPayload) {
       try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
@@ -857,7 +695,6 @@ async function processarMensagem(sock, msg) {
     const buttonId = extrairButtonId(msg);
     const texto = extrairTexto(msg);
 
-    // ---------- Não verificado ----------
     if (!usuario.verificado) {
       if (buttonId === 'verificar_participacao') {
         await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
@@ -869,14 +706,13 @@ async function processarMensagem(sock, msg) {
       return;
     }
 
-    // ---------- Rotear ----------
     await rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, msg.key, usuario);
     salvarUsuarios();
     try { await sock.sendPresenceUpdate('paused', jid); } catch (_) {}
 
   } catch (error) {
     console.error('[PROCESSAR MENSAGEM] Erro:', error);
-    try { painel6?.logar?.('erro', `processarMensagem: ${error.message}`); } catch (_) {}
+    try { painel6?.logar?.('erro', error.message); } catch (_) {}
     try {
       const jid = msg?.key?.remoteJid;
       if (jid) {
@@ -888,9 +724,8 @@ async function processarMensagem(sock, msg) {
 }
 
 // ============================================================================
-// BAILEYS (WHATSAPP)
+// BAILEYS
 // ============================================================================
-
 async function iniciarBot() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
   const { version } = await fetchLatestBaileysVersion();
@@ -908,7 +743,6 @@ async function iniciarBot() {
   sockGlobal = sock;
   sock.ev.on('creds.update', saveCreds);
 
-  // Atualiza mapeamento LID <-> PN automaticamente
   sock.ev.on('lid-mapping.update', (mapping) => {
     try {
       if (mapping?.lid && mapping?.pn) {
@@ -916,13 +750,11 @@ async function iniciarBot() {
         const pn = jidNormalizedUser(mapping.pn);
         const pnNum = pn.split('@')[0].split(':')[0];
         const lidNum = lid.split('@')[0].split(':')[0];
-
         let chave = usuarios.has(pn) ? pn : (usuarios.has(lid) ? lid : null);
         if (!chave) {
           const porNum = usuariosPorNumero.get(pnNum) || usuariosPorNumero.get(lidNum);
           if (porNum && usuarios.has(porNum)) chave = porNum;
         }
-
         const u = chave ? usuarios.get(chave) : null;
         if (u) {
           u.identidades.add(lid);
@@ -938,31 +770,24 @@ async function iniciarBot() {
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
-
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
       console.log(`[CONEXÃO] Fechada. Código: ${statusCode}. Reconectar: ${shouldReconnect}`);
-      try { painel6?.logar?.('conexao', `Desconectado (código ${statusCode || '?'})`); } catch (_) {}
-      if (shouldReconnect) {
-        setTimeout(() => iniciarBot(), CONFIG.RECONNECT_DELAY_MS);
-      }
+      try { painel6?.logar?.('conexao', `Desconectado (${statusCode || '?'})`); } catch (_) {}
+      if (shouldReconnect) setTimeout(() => iniciarBot(), CONFIG.RECONNECT_DELAY_MS);
     } else if (connection === 'open') {
-      console.log(`✅ [CONEXÃO] Bot conectado como ${sock.user?.name || 'Bot'} (${sock.user?.id || '?'})`);
+      console.log(`✅ [CONEXÃO] Conectado como ${sock.user?.name || 'Bot'}`);
       try { painel6?.logar?.('conexao', `Conectado como ${sock.user?.name || 'Bot'}`); } catch (_) {}
       if (tgBot && OWNER_TELEGRAM_ID) {
-        tgBot.telegram
-          .sendMessage(OWNER_TELEGRAM_ID, '✅ *WhatsApp conectado com sucesso!*', { parse_mode: 'Markdown' })
-          .catch(() => {});
+        tgBot.telegram.sendMessage(OWNER_TELEGRAM_ID, '✅ *WhatsApp conectado!*', { parse_mode: 'Markdown' }).catch(() => {});
       }
     }
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
-    for (const msg of messages) {
-      await processarMensagem(sock, msg);
-    }
+    for (const msg of messages) await processarMensagem(sock, msg);
   });
 
   return sock;
@@ -971,12 +796,7 @@ async function iniciarBot() {
 // ============================================================================
 // TELEGRAM
 // ============================================================================
-
-const httpsAgentIPv4 = new https.Agent({
-  family: 4,
-  keepAlive: true,
-  keepAliveMsecs: 10000,
-});
+const httpsAgentIPv4 = new https.Agent({ family: 4, keepAlive: true, keepAliveMsecs: 10000 });
 
 function isAdminTelegram(ctx) {
   const id = String(ctx.from?.id || '');
@@ -986,26 +806,15 @@ function isAdminTelegram(ctx) {
 
 async function gerarCodigoPareamento(ctx, numero) {
   try {
-    if (!sockGlobal) return ctx.reply('⏳ O socket do WhatsApp ainda não está pronto.');
-    if (sockGlobal.authState?.creds?.registered) return ctx.reply('✅ Este WhatsApp já está pareado.');
-
+    if (!sockGlobal) return ctx.reply('⏳ Socket ainda não pronto.');
+    if (sockGlobal.authState?.creds?.registered) return ctx.reply('✅ Já pareado.');
     const numeroLimpo = String(numero).replace(/\D/g, '');
-    if (numeroLimpo.length < 10 || numeroLimpo.length > 15) {
-      return ctx.reply('❌ Número inválido. Envie com DDI e DDD, só dígitos (ex: 554499564227).');
-    }
-
-    await ctx.reply(`⏳ Gerando código de pareamento para ${numeroLimpo}...`);
+    if (numeroLimpo.length < 10 || numeroLimpo.length > 15) return ctx.reply('❌ Número inválido.');
+    await ctx.reply(`⏳ Gerando código para ${numeroLimpo}...`);
     const code = await sockGlobal.requestPairingCode(numeroLimpo);
-
-    await ctx.reply(
-      `🔑 *Código de pareamento:*\n\n\`${code}\`\n\n` +
-      `Digite no WhatsApp em:\n*Dispositivos Conectados → Conectar Dispositivo → Conectar com número de telefone*\n\n` +
-      `⏰ O código expira em cerca de 1 minuto.`,
-      { parse_mode: 'Markdown' }
-    );
+    await ctx.reply(`🔑 *Código:*\n\n\`${code}\`\n\nWhatsApp → Dispositivos Conectados → Conectar com número de telefone.`, { parse_mode: 'Markdown' });
   } catch (err) {
-    console.error('[PAIRING] Erro:', err);
-    await ctx.reply(`❌ Erro ao gerar código: ${err.message}`);
+    await ctx.reply(`❌ Erro: ${err.message}`);
   }
 }
 
@@ -1015,11 +824,9 @@ function encontrarUsuarioPorNumero(numero) {
     const k = usuariosPorNumero.get(limpo);
     if (usuarios.has(k)) return k;
   }
-
   for (const [jid, u] of usuarios.entries()) {
     const numU = String(u.numero || '').replace(/\D/g, '');
     if (numU && (numU === limpo || numU.includes(limpo) || limpo.includes(numU))) return jid;
-
     if (u.identidades) {
       for (const id of u.identidades) {
         const parte = String(id).split('@')[0].split(':')[0];
@@ -1031,42 +838,61 @@ function encontrarUsuarioPorNumero(numero) {
   return null;
 }
 
+// Parser flexível para /addsaldo (junta número quebrado em linhas)
+function parseNumeroValor(rawText, cmd) {
+  const raw = String(rawText || '').replace(new RegExp(`^\\/${cmd}\\b`, 'i'), '').trim();
+  const tokens = raw.split(/[\s\n\r]+/).filter(Boolean);
+  if (!tokens.length) return { numero: null, valor: null };
+
+  let numero = tokens[0].replace(/\D/g, '');
+  let i = 1;
+
+  // Junta dígitos quebrados (ex: 55449956422 + 7 -> 554499564227)
+  while (i < tokens.length - 1 && /^\d+$/.test(tokens[i]) && numero.length < 12) {
+    const prox = tokens[i];
+    if (numero.length + prox.length <= 13) {
+      numero += prox;
+      i++;
+    } else break;
+  }
+
+  const valorTxt = tokens.slice(i).join(' ').trim().replace(',', '.');
+  const valorNum = parseFloat(valorTxt);
+  if (isNaN(valorNum) || valorNum <= 0) return { numero, valor: null };
+  return { numero, valor: Math.round(valorNum * 100) };
+}
+
 function registrarHandlersTelegram(bot) {
   bot.start((ctx) => {
     if (!isAdminTelegram(ctx)) {
       return ctx.reply(
-        `🤖 *Doguinha Store Bot*\n\n` +
-        `Você não é administrador. Use /myid para descobrir seu ID e peça acesso ao dono.`,
+        `🤖 *Doguinha Store Bot*\n\nVocê não é administrador. Use /myid para descobrir seu ID.`,
         { parse_mode: 'Markdown' }
       );
     }
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('📊 Abrir Painel Admin', 'admin:home')],
+    ]);
+
     ctx.reply(
       `🤖 *Doguinha Store Bot — Admin*\n\n` +
-      `📌 *Comandos:*\n` +
-      `• \`/admin\` — abrir painel administrativo\n` +
+      `Use o botão abaixo ou os comandos:\n` +
+      `• \`/admin\` — abrir painel\n` +
       `• \`/pair 554499564227\` — parear WhatsApp\n` +
-      `• \`/setgrupo <link>\` — configurar grupo\n` +
-      `• \`/setcanaljid <jid@newsletter>\` — configurar canal\n` +
-      `• \`/setlinkproduto <id> <url>\` — link de "Ativar Produto"\n` +
       `• \`/addsaldo 554499564227 50\` — adicionar saldo\n` +
       `• \`/setsaldo 554499564227 100\` — definir saldo\n` +
-      `• \`/vincular <lid_ou_jid> <numero>\` — vincular LID ao número\n` +
       `• \`/listusers\` — listar usuários\n` +
-      `• \`/listchannels\` — descobrir JIDs de canais/grupos\n` +
-      `• \`/canalmodo auto|strict|liberado\` — modo do canal\n` +
-      `• \`/links\` — ver configurações\n` +
-      `• \`/diag 554499564227\` — diagnosticar verificação\n` +
-      `• \`/preview\` — enviar preview no WhatsApp\n` +
-      `• \`/status\` — status da conexão\n` +
-      `• \`/backup\` — gerar backup agora\n` +
-      `• \`/ping\` — status rápido\n` +
+      `• \`/listchannels\` — descobrir JIDs\n` +
+      `• \`/status\` — status\n` +
+      `• \`/ping\` — ping rápido\n` +
       `• \`/myid\` — seu Telegram ID`,
-      { parse_mode: 'Markdown' }
+      { parse_mode: 'Markdown', ...kb }
     );
   });
 
   bot.hears(/^\/?pair\s+(\d{10,15})$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔ Apenas administradores.');
+    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
     await gerarCodigoPareamento(ctx, ctx.match[1]);
   });
 
@@ -1080,19 +906,18 @@ function registrarHandlersTelegram(bot) {
     const id = ctx.match[1].toLowerCase().trim();
     const url = ctx.match[2].trim();
     const produto = flow3.PREMIUM_CONFIG.PRODUTOS.find(p => p.id === id);
-    if (!produto) {
-      return ctx.reply(`❌ Produto não encontrado.\nIDs: ${flow3.PREMIUM_CONFIG.PRODUTOS.map(p => p.id).join(', ')}`);
-    }
+    if (!produto) return ctx.reply(`❌ Produto não encontrado. IDs: ${flow3.PREMIUM_CONFIG.PRODUTOS.map(p => p.id).join(', ')}`);
     produto.link = url;
     if (typeof flow3.salvarLinksProdutos === 'function') flow3.salvarLinksProdutos();
-    await ctx.reply(`✅ Link do produto *${produto.nome}* atualizado:\n${url}`, { parse_mode: 'Markdown' });
+    await ctx.reply(`✅ Link de *${produto.nome}*:\n${url}`, { parse_mode: 'Markdown' });
   });
 
-  bot.hears(/^\/addsaldo\s+(\d{10,15})\s+(\d+([.,]\d+)?)$/i, async (ctx) => {
+  // /addsaldo flexível
+  bot.hears(/^\/addsaldo\b/i, async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const numero = ctx.match[1].replace(/\D/g, '');
-    const valor = Math.round(parseFloat(ctx.match[2].replace(',', '.')) * 100);
-    if (isNaN(valor) || valor <= 0) return ctx.reply('❌ Valor inválido. Use: /addsaldo 554499564227 50');
+    const { numero, valor } = parseNumeroValor(ctx.message.text, 'addsaldo');
+    if (!numero || numero.length < 10) return ctx.reply('❌ Número inválido. Ex: `/addsaldo 554499564227 50`', { parse_mode: 'Markdown' });
+    if (!valor) return ctx.reply('❌ Valor inválido. Ex: `/addsaldo 554499564227 50`', { parse_mode: 'Markdown' });
 
     let userKey = encontrarUsuarioPorNumero(numero);
     if (!userKey) {
@@ -1102,7 +927,6 @@ function registrarHandlersTelegram(bot) {
       novo.numero = numero;
       usuarios.set(userKey, novo);
     }
-
     const usuario = usuarios.get(userKey);
     const anterior = usuario.saldo || 0;
     usuario.saldo = anterior + valor;
@@ -1125,25 +949,21 @@ function registrarHandlersTelegram(bot) {
       if (sockGlobal?.user && destino) {
         await sockGlobal.sendMessage(destino, {
           interactive: {
-            body:
-              `💰 *SALDO ADICIONADO!*\n\n` +
-              `Você recebeu R$ ${(valor / 100).toFixed(2).replace('.', ',')} de saldo.\n` +
-              `💳 Saldo atual: R$ ${(usuario.saldo / 100).toFixed(2).replace('.', ',')}`,
+            body: `💰 *SALDO ADICIONADO!*\n\nVocê recebeu R$ ${(valor / 100).toFixed(2).replace('.', ',')} de saldo.\n💳 Saldo atual: R$ ${(usuario.saldo / 100).toFixed(2).replace('.', ',')}`,
             footer: CONFIG.LOJA_NOME,
             nativeFlow: { buttons: [btnReply('🏠 Menu Principal', 'menu_principal')] },
           },
         });
       }
-    } catch (e) {
-      console.warn('[ADDSALDO] Falha ao notificar:', e.message);
-    }
+    } catch (_) {}
   });
 
-  bot.hears(/^\/setsaldo\s+(\d{10,15})\s+(\d+([.,]\d+)?)$/i, async (ctx) => {
+  // /setsaldo flexível
+  bot.hears(/^\/setsaldo\b/i, async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const numero = ctx.match[1].replace(/\D/g, '');
-    const valor = Math.round(parseFloat(ctx.match[2].replace(',', '.')) * 100);
-    if (isNaN(valor) || valor < 0) return ctx.reply('❌ Valor inválido.');
+    const { numero, valor } = parseNumeroValor(ctx.message.text, 'setsaldo');
+    if (!numero || numero.length < 10) return ctx.reply('❌ Número inválido.');
+    if (valor === null || valor < 0) return ctx.reply('❌ Valor inválido.');
 
     let userKey = encontrarUsuarioPorNumero(numero);
     if (!userKey) {
@@ -1179,68 +999,52 @@ function registrarHandlersTelegram(bot) {
       novo.verificado = true;
       usuarios.set(userKey, novo);
     }
-
     const existente = usuarios.get(idLimpo);
     const usuario = usuarios.get(userKey);
-
     if (existente && existente !== usuario) {
       usuario.saldo = (usuario.saldo || 0) + (existente.saldo || 0);
       usuario.bonus = (usuario.bonus || 0) + (existente.bonus || 0);
       usuario.comissoes = (usuario.comissoes || 0) + (existente.comissoes || 0);
       usuario.verificado = usuario.verificado || existente.verificado;
-      if (Array.isArray(existente.compras)) {
-        usuario.compras = [...(usuario.compras || []), ...existente.compras];
-      }
+      if (Array.isArray(existente.compras)) usuario.compras = [...(usuario.compras || []), ...existente.compras];
       if (existente.chatJid) usuario.chatJid = existente.chatJid;
       for (const id of existente.identidades || []) usuario.identidades.add(id);
       usuarios.delete(idLimpo);
     }
-
     usuario.numero = numero;
     usuario.identidades.add(idLimpo);
     usuario.identidades.add(`${numero}@s.whatsapp.net`);
     usuariosPorNumero.set(numero, userKey);
     usuariosPorNumero.set(idLimpo.split('@')[0].split(':')[0], userKey);
     salvarUsuarios();
-
-    await ctx.reply(
-      `✅ *Vínculo realizado!*\n\n🆔 ID: \`${idLimpo}\`\n📱 Número: ${numero}\n👛 Saldo: R$ ${((usuario.saldo || 0) / 100).toFixed(2).replace('.', ',')}`,
-      { parse_mode: 'Markdown' }
-    );
+    await ctx.reply(`✅ Vínculo realizado!\n\n🆔 \`${idLimpo}\`\n📱 ${numero}\n👛 R$ ${((usuario.saldo || 0) / 100).toFixed(2).replace('.', ',')}`, { parse_mode: 'Markdown' });
   });
 
   bot.command('listusers', async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    if (usuarios.size === 0) return ctx.reply('Nenhum usuário registrado ainda.');
+    if (usuarios.size === 0) return ctx.reply('Nenhum usuário ainda.');
     const linhas = [];
     let i = 1;
     for (const [jid, u] of usuarios.entries()) {
       const ids = u.identidades ? Array.from(u.identidades).join(', ') : jid;
       linhas.push(
-        `${i}. *${u.nome || 'Usuário'}*\n` +
-        `📱 Número: ${u.numero || '-'}\n` +
-        `💬 Chat JID: \`${u.chatJid || '-'}\`\n` +
-        `🔗 IDs: \`${String(ids).slice(0, 80)}\`\n` +
-        `💰 R$ ${((u.saldo || 0) / 100).toFixed(2).replace('.', ',')}\n` +
-        `💎 Bônus: R$ ${((u.bonus || 0) / 100).toFixed(2).replace('.', ',')}\n` +
-        `🚫 ${u.banned ? 'Banido' : 'Ativo'} • ✅ ${u.verificado ? 'Verif.' : 'Não verif.'}`
+        `${i}. *${u.nome || 'Usuário'}*\n📱 ${u.numero || '-'}\n💬 \`${u.chatJid || '-'}\`\n🔗 \`${String(ids).slice(0, 70)}\`\n💰 R$ ${((u.saldo || 0) / 100).toFixed(2).replace('.', ',')}\n💎 R$ ${((u.bonus || 0) / 100).toFixed(2).replace('.', ',')}\n🚫 ${u.banned ? 'Banido' : 'Ativo'} • ✅ ${u.verificado ? 'Verif.' : 'Não'}`
       );
       i++;
     }
-    const msg = linhas.slice(0, 25).join('\n\n');
-    await ctx.reply(msg.slice(0, 4000), { parse_mode: 'Markdown' });
+    await ctx.reply(linhas.slice(0, 25).join('\n\n').slice(0, 4000), { parse_mode: 'Markdown' });
   });
 
   bot.command('listchannels', async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp não conectado.');
     try {
       const linhas = [];
       if (typeof sockGlobal.newsletterSubscribed === 'function') {
         try {
           const canais = await sockGlobal.newsletterSubscribed();
           if (Array.isArray(canais) && canais.length) {
-            linhas.push('📢 *Canais seguidos:*');
+            linhas.push('📢 *Canais:*');
             canais.slice(0, 10).forEach(c => linhas.push(`• ${c.name || 'Sem nome'} — \`${c.id}\``));
           }
         } catch (_) {}
@@ -1248,62 +1052,27 @@ function registrarHandlersTelegram(bot) {
       try {
         const grupos = await sockGlobal.groupFetchAllParticipating();
         if (Object.keys(grupos).length) {
-          linhas.push('\n👥 *Grupos do bot:*');
-          Object.entries(grupos).slice(0, 10).forEach(([jid, m]) =>
-            linhas.push(`• ${m.subject || 'Sem nome'} — \`${jid}\``)
-          );
+          linhas.push('\n👥 *Grupos:*');
+          Object.entries(grupos).slice(0, 10).forEach(([jid, m]) => linhas.push(`• ${m.subject || 'Sem nome'} — \`${jid}\``));
         }
       } catch (_) {}
       await ctx.reply(linhas.length ? linhas.join('\n') : 'Nenhum canal/grupo encontrado.', { parse_mode: 'Markdown' });
-    } catch (e) {
-      await ctx.reply(`❌ Erro: ${e.message}`);
-    }
+    } catch (e) { await ctx.reply(`❌ Erro: ${e.message}`); }
   });
 
   bot.hears(/^\/setgrupo\s+(.+)$/i, async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const link = ctx.match[1].trim();
-    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
+    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp não conectado.');
     try {
-      await ctx.reply('⏳ Resolvendo link do grupo...');
+      const link = ctx.match[1].trim();
       const jid = await resolverJidGrupo(sockGlobal, link);
       CONFIG.GRUPO_LINK = link;
       CONFIG.GRUPO_JID = jid;
-      salvarConfigLinks();
       adminStore.setConfigPath('GRUPO_LINK', link);
       adminStore.setConfigPath('GRUPO_JID', jid);
-      await ctx.reply(`✅ *Grupo configurado!*\n\n🔗 ${link}\n🆔 \`${jid}\``, { parse_mode: 'Markdown' });
-    } catch (err) {
-      await ctx.reply(`❌ Erro: ${err.message}`);
-    }
-  });
-
-  bot.hears(/^\/setgrupojid\s+(.+)$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const jid = ctx.match[1].trim();
-    if (!jid.endsWith('@g.us')) return ctx.reply('❌ JID inválido.');
-    CONFIG.GRUPO_JID = jid;
-    adminStore.setConfigPath('GRUPO_JID', jid);
-    salvarConfigLinks();
-    await ctx.reply(`✅ Grupo configurado:\n\`${jid}\``, { parse_mode: 'Markdown' });
-  });
-
-  bot.hears(/^\/setcanal\s+(.+)$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const link = ctx.match[1].trim();
-    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp ainda não conectado.');
-    try {
-      await ctx.reply('⏳ Resolvendo link do canal...');
-      const jid = await resolverJidCanal(sockGlobal, link);
-      CONFIG.CANAL_LINK = link;
-      CONFIG.CANAL_JID = jid;
-      adminStore.setConfigPath('CANAL_LINK', link);
-      adminStore.setConfigPath('CANAL_JID', jid);
       salvarConfigLinks();
-      await ctx.reply(`✅ *Canal configurado!*\n\n🔗 ${link}\n🆔 \`${jid}\``, { parse_mode: 'Markdown' });
-    } catch (err) {
-      await ctx.reply(`❌ ${err.message}\n\nUse /setcanaljid <JID> se o Baileys não resolver.`);
-    }
+      await ctx.reply(`✅ Grupo configurado!\n\`${jid}\``, { parse_mode: 'Markdown' });
+    } catch (e) { await ctx.reply(`❌ ${e.message}`); }
   });
 
   bot.hears(/^\/setcanaljid\s+(.+)$/i, async (ctx) => {
@@ -1316,68 +1085,12 @@ function registrarHandlersTelegram(bot) {
     await ctx.reply(`✅ Canal configurado:\n\`${jid}\``, { parse_mode: 'Markdown' });
   });
 
-  bot.hears(/^\/setflowaviso\s+(.+)$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const id = ctx.match[1].trim();
-    CONFIG.FLOW_AVISO_ID = id;
-    if (flow6?.SEGURANCA_CONFIG) flow6.SEGURANCA_CONFIG.FLOW_AVISO_ID = id;
-    salvarConfigLinks();
-    await ctx.reply(`✅ FLOW_AVISO_ID: \`${id}\``, { parse_mode: 'Markdown' });
-  });
-
-  bot.hears(/^\/setbanner\s+(.+)$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const url = ctx.match[1].trim();
-    CONFIG.FLOW_BANNER_URL = url;
-    if (flow6?.SEGURANCA_CONFIG) flow6.SEGURANCA_CONFIG.FLOW_BANNER_URL = url;
-    salvarConfigLinks();
-    await ctx.reply('✅ Banner configurado!');
-  });
-
-  bot.hears(/^\/canalmodo\s+(auto|strict|liberado)$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    CONFIG.CANAL_MODO = ctx.match[1].toLowerCase();
-    salvarConfigLinks();
-    await ctx.reply(`✅ Modo do canal: *${CONFIG.CANAL_MODO}*`, { parse_mode: 'Markdown' });
-  });
-
   bot.command('links', async (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
     await ctx.reply(
-      `🔗 *LINKS CONFIGURADOS*\n\n` +
-      `📢 *Canal:*\n${CONFIG.CANAL_LINK || '(sem link)'}\n\`${CONFIG.CANAL_JID || '(sem JID)'}\`\nModo: \`${CONFIG.CANAL_MODO}\`\n\n` +
-      `👥 *Grupo:*\n${CONFIG.GRUPO_LINK || '(sem link)'}\n\`${CONFIG.GRUPO_JID || '(sem JID)'}\`\n\n` +
-      `📦 *Flow Aviso:* \`${CONFIG.FLOW_AVISO_ID || '(sem flow)'}\``,
+      `🔗 *LINKS*\n\n📢 Canal: ${CONFIG.CANAL_LINK || '-'}\n\`${CONFIG.CANAL_JID || '-'}\` (${CONFIG.CANAL_MODO})\n\n👥 Grupo: ${CONFIG.GRUPO_LINK || '-'}\n\`${CONFIG.GRUPO_JID || '-'}\`\n\n📦 Flow: \`${CONFIG.FLOW_AVISO_ID || '-'}\``,
       { parse_mode: 'Markdown' }
     );
-  });
-
-  bot.hears(/^\/diag\s+(\d{10,15})$/i, async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp não conectado.');
-    const numero = ctx.match[1].replace(/\D/g, '');
-    const jidPn = `${numero}@s.whatsapp.net`;
-    const userKey = encontrarUsuarioPorNumero(numero);
-    const u = userKey ? usuarios.get(userKey) : null;
-    const identidades = { ids: [jidPn, userKey].filter(Boolean), numeros: [numero] };
-    const { noCanal, noGrupo, debug } = await verificarParticipacao(sockGlobal, identidades, u);
-    await ctx.reply(
-      `🔎 *Diagnóstico para ${numero}*\n\nCanal OK: ${noCanal ? '✅' : '❌'}\nGrupo OK: ${noGrupo ? '✅' : '❌'}\n\n\`\`\`json\n${JSON.stringify(debug, null, 2).slice(0, 3500)}\n\`\`\``,
-      { parse_mode: 'Markdown' }
-    );
-  });
-
-  bot.command('preview', async (ctx) => {
-    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    if (!OWNER_WHATSAPP_NUMBER) return ctx.reply('❌ Configure OWNER_WHATSAPP_NUMBER.');
-    if (!sockGlobal?.user) return ctx.reply('❌ WhatsApp não conectado.');
-    try {
-      const jidDono = `${OWNER_WHATSAPP_NUMBER.replace(/\D/g, '')}@s.whatsapp.net`;
-      await enviarAcessoRestrito(sockGlobal, jidDono);
-      await ctx.reply('✅ Preview enviado!');
-    } catch (err) {
-      await ctx.reply(`❌ Erro: ${err.message}`);
-    }
   });
 
   bot.command('myid', (ctx) => {
@@ -1386,36 +1099,28 @@ function registrarHandlersTelegram(bot) {
 
   bot.command('status', (ctx) => {
     if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
-    const conectado = !!sockGlobal?.user;
-    const pareado = !!sockGlobal?.authState?.creds?.registered;
     ctx.reply(
-      `📊 *Status*\n\n` +
-      `• WhatsApp: ${conectado ? '✅' : '❌'}\n` +
-      `• Pareado: ${pareado ? '✅' : '❌'}\n` +
-      `• Usuário: ${sockGlobal?.user?.name || '-'}\n` +
-      `• Número: ${sockGlobal?.user?.id?.split(':')[0] || '-'}\n` +
-      `• Usuários: ${usuarios.size}\n` +
-      `• Canal JID: \`${CONFIG.CANAL_JID || '-'}\`\n` +
-      `• Grupo JID: \`${CONFIG.GRUPO_JID || '-'}\`\n` +
-      `• Canal modo: \`${CONFIG.CANAL_MODO}\`\n` +
-      `• Manutenção: ${adminStore.getConfig()?.loja?.manutencao ? '🔴 ATIVA' : '🟢 OFF'}`,
+      `📊 *Status*\n\nWhatsApp: ${sockGlobal?.user ? '✅' : '❌'}\nPareado: ${sockGlobal?.authState?.creds?.registered ? '✅' : '❌'}\nUsuários: ${usuarios.size}\nCanal: \`${CONFIG.CANAL_JID || '-'}\`\nGrupo: \`${CONFIG.GRUPO_JID || '-'}\`\nManutenção: ${adminStore.getConfig()?.loja?.manutencao ? '🔴 ON' : '🟢 OFF'}`,
       { parse_mode: 'Markdown' }
     );
+  });
+
+  bot.command('ping', (ctx) => {
+    if (!isAdminTelegram(ctx)) return ctx.reply('⛔');
+    ctx.reply(`🏓 Pong! Uptime: ${Math.floor(process.uptime())}s`);
   });
 }
 
 async function iniciarTelegramBot() {
-  if (!TELEGRAM_TOKEN) { console.warn('[TELEGRAM] TELEGRAM_TOKEN não definido.'); return; }
+  if (!TELEGRAM_TOKEN) { console.warn('[TELEGRAM] TOKEN ausente'); return; }
   if (tgBotIniciando) return;
   tgBotIniciando = true;
 
   try {
     const bot = new Telegraf(TELEGRAM_TOKEN, { telegram: { agent: httpsAgentIPv4 } });
 
-    // Comandos do membro_flow_1
     registrarHandlersTelegram(bot);
 
-    // Helper unificado para todos os painéis
     const helpersAdmin = {
       OWNER_TELEGRAM_ID,
       OWNER_WHATSAPP_NUMBER,
@@ -1424,19 +1129,28 @@ async function iniciarTelegramBot() {
       getUsuarios: () => usuarios,
       getUsuariosPorNumero: () => usuariosPorNumero,
       salvarUsuarios,
-      reiniciarBot: () => {
-        console.log('[ADMIN] Reiniciando por comando...');
-        setTimeout(() => process.exit(0), 500);
-      },
+      reiniciarBot: () => { console.log('[ADMIN] Reiniciando...'); setTimeout(() => process.exit(0), 500); },
     };
 
-    // Registra painéis 1-6
-    try { painel1.registrar(bot, helpersAdmin); } catch (e) { console.error('[P1] Erro:', e.message); }
-    try { painel2.registrar(bot, helpersAdmin); } catch (e) { console.error('[P2] Erro:', e.message); }
-    try { painel3.registrar(bot, helpersAdmin); } catch (e) { console.error('[P3] Erro:', e.message); }
-    try { painel4.registrar(bot, helpersAdmin); } catch (e) { console.error('[P4] Erro:', e.message); }
-    try { painel5.registrar(bot, helpersAdmin); } catch (e) { console.error('[P5] Erro:', e.message); }
-    try { painel6.registrar(bot, helpersAdmin); } catch (e) { console.error('[P6] Erro:', e.message); }
+    const registrarPainel = (nome, mod) => {
+      if (!mod || typeof mod.registrar !== 'function') {
+        console.warn(`[PAINEL] ${nome} ausente — pulando.`);
+        return;
+      }
+      try {
+        mod.registrar(bot, helpersAdmin);
+        console.log(`[PAINEL] ${nome} registrado ✅`);
+      } catch (e) {
+        console.error(`[PAINEL] Erro em ${nome}:`, e.message);
+      }
+    };
+
+    registrarPainel('painel1', painel1);
+    registrarPainel('painel2', painel2);
+    registrarPainel('painel3', painel3);
+    registrarPainel('painel4', painel4);
+    registrarPainel('painel5', painel5);
+    registrarPainel('painel6', painel6);
 
     bot.catch((err) => console.error('[TELEGRAM] Erro handler:', err?.message || err));
 
@@ -1451,7 +1165,7 @@ async function iniciarTelegramBot() {
       console.log(`[TELEGRAM] Conectado como @${me.username}`);
       tgBot = bot;
     } catch (err) {
-      console.warn('[TELEGRAM] getMe falhou, seguindo em background:', err?.message || err);
+      console.warn('[TELEGRAM] getMe falhou:', err?.message || err);
       tgBot = bot;
       tgBotIniciando = false;
       setTimeout(() => { if (!tgBot) iniciarTelegramBot(); }, 10000);
@@ -1464,9 +1178,8 @@ async function iniciarTelegramBot() {
 }
 
 // ============================================================================
-// SERVIDOR HTTP
+// HTTP
 // ============================================================================
-
 function iniciarServidorHttp() {
   const server = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {
@@ -1477,9 +1190,6 @@ function iniciarServidorHttp() {
         whatsapp: !!sockGlobal?.user,
         pareado: !!sockGlobal?.authState?.creds?.registered,
         usuarios: usuarios.size,
-        canal: !!CONFIG.CANAL_JID,
-        grupo: !!CONFIG.GRUPO_JID,
-        canalModo: CONFIG.CANAL_MODO,
         manutencao: adminStore.getConfig()?.loja?.manutencao || false,
         timestamp: new Date().toISOString(),
       }));
@@ -1488,30 +1198,25 @@ function iniciarServidorHttp() {
     res.writeHead(404);
     res.end('Not Found');
   });
-  server.listen(PORT, '0.0.0.0', () => console.log(`🌐 [HTTP] Servidor rodando na porta ${PORT}`));
+  server.listen(PORT, '0.0.0.0', () => console.log(`🌐 [HTTP] Porta ${PORT}`));
   return server;
 }
 
 // ============================================================================
 // BOOT
 // ============================================================================
-
 async function boot() {
   console.log('🚀 [BOOT] Iniciando Doguinha Store Bot...');
   console.log(`   • AUTH_FOLDER: ${AUTH_FOLDER}`);
-  console.log(`   • USE_PAIRING_CODE: ${USE_PAIRING_CODE}`);
-  console.log(`   • TELEGRAM_TOKEN: ${TELEGRAM_TOKEN ? 'definido ✅' : 'NÃO DEFINIDO ❌'}`);
-  console.log(`   • OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID || 'NÃO DEFINIDO ❌'}`);
-  console.log(`   • PORT: ${PORT}`);
-  console.log(`   • CANAL_MODO: ${CONFIG.CANAL_MODO}`);
+  console.log(`   • TELEGRAM_TOKEN: ${TELEGRAM_TOKEN ? 'ok ✅' : 'ausente ❌'}`);
+  console.log(`   • OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID || 'ausente ❌'}`);
 
   carregarUsuarios();
   carregarConfigLinks();
 
-  // Sincroniza configs do admin com os fluxos em memória
-  try { painel2.aplicarProdutosNoFlow3?.(); } catch (e) { console.warn('[BOOT] p2 sync:', e.message); }
-  try { painel3.sincronizarComFluxos?.(); } catch (e) { console.warn('[BOOT] p3 sync:', e.message); }
-  try { painel4.sincronizarComFluxos?.(); } catch (e) { console.warn('[BOOT] p4 sync:', e.message); }
+  try { painel2?.aplicarProdutosNoFlow3?.(); } catch (_) {}
+  try { painel3?.sincronizarComFluxos?.(); } catch (_) {}
+  try { painel4?.sincronizarComFluxos?.(); } catch (_) {}
 
   iniciarServidorHttp();
 
@@ -1524,10 +1229,9 @@ async function boot() {
     console.error('[BOOT] Erro Telegram:', err?.message || err);
   });
 
-  // Rotinas de sistema
   setTimeout(() => {
-    try { painel5.iniciarScheduler?.(); } catch (e) { console.warn('[BOOT] scheduler:', e.message); }
-    try { painel6.iniciarRotinas?.(); } catch (e) { console.warn('[BOOT] rotinas:', e.message); }
+    try { painel5?.iniciarScheduler?.(); } catch (_) {}
+    try { painel6?.iniciarRotinas?.(); } catch (_) {}
   }, 3000);
 
   setTimeout(async () => {
@@ -1543,8 +1247,8 @@ async function boot() {
       } else {
         await tgBot.telegram.sendMessage(
           OWNER_TELEGRAM_ID,
-          `✅ *Bot iniciado e conectado.*\n\nUse /admin para abrir o painel administrativo.`,
-          { parse_mode: 'Markdown' }
+          `✅ *Bot conectado!*\n\nUse /admin ou toque no botão para abrir o painel.`,
+          { parse_mode: 'Markdown', ...Markup.inlineKeyboard([[Markup.button.callback('📊 Abrir Painel Admin', 'admin:home')]]) }
         );
       }
     } catch (_) {}
@@ -1559,9 +1263,9 @@ if (require.main === module) {
 }
 
 // ============================================================================
-// EXPORTS
+// EXPORTS (mutando o objeto para não quebrar referências circulares)
 // ============================================================================
-module.exports = {
+Object.assign(module.exports, {
   iniciarBot,
   iniciarTelegramBot,
   iniciarServidorHttp,
@@ -1589,4 +1293,4 @@ module.exports = {
   usuariosPorNumero,
   getSock: () => sockGlobal,
   getTgBot: () => tgBot,
-};
+});
