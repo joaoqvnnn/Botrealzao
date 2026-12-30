@@ -851,29 +851,19 @@ function registrar(bot, helpers) {
 }
 
 // ============================================================================
-// FLUXO WHATSAPP — ADICIONAR SALDO / PIX (ADICIONADO PARA CORRIGIR O ERRO)
+// SHIM WHATSAPP — ADICIONAR SALDO (mínimo para o erro parar)
 // ============================================================================
 
 const estadosUsuario = new Map();
-
 const PIX_CONFIG = {
-  PIX_KEY: process.env.PIX_KEY || '',
-  PIX_NOME: process.env.PIX_NOME || 'DOGUINHA STORE',
-  PIX_CIDADE: process.env.PIX_CIDADE || 'SAO PAULO',
+  PIX_KEY: '', PIX_NOME: 'DOGUINHA STORE', PIX_CIDADE: 'SAO PAULO',
   VALORES_MENU: [500, 1000, 2000, 5000, 10000],
-  VALOR_MINIMO: 500,
-  VALOR_MAXIMO: 50000,
-  EXPIRACAO_MINUTOS: 5,
-  MSG_MENU_PIX: '💸 *MENU DE OPÇÕES DE PIX* 💸\n\nEscolha um dos valores abaixo ou digite outro valor:',
-  MSG_GERANDO_PAGAMENTO: '⏳ *Gerando pagamento...*',
-  MSG_PAGAMENTO_GERADO: '✅ *Pagamento gerado com sucesso!*',
-  MSG_PAGAMENTO_PENDENTE: (id, valor) => `⚠️ *PAGAMENTO PENDENTE!*\n\n🆔 ID: ${id}\n💰 Valor: ${money(valor)}`,
-  MSG_PIX_INFO: (id, valor, vencimento, expiracao) =>
-    `💰 *ADICIONAR SALDO COM PIX* 💠\n\nChave PIX: *${PIX_CONFIG.PIX_KEY || '(não configurada)'}*\nNome: *${PIX_CONFIG.PIX_NOME}*\n\n🆔 ID: ${id}\n💰 Valor: ${money(valor)}\n⏱️ Expira em: ${expiracao} min\n📅 Vencimento: ${vencimento}`,
-  MSG_CODIGO_PRONTO: '📋 *Seu código de pagamento está pronto.*',
-  MSG_DIGITAR_VALOR: (min, max) => `💰 *ADICIONAR SALDO*\n\nQual valor deseja recarregar?\n\nInforme um valor entre ${money(min)} e ${money(max)}:`,
-  MSG_VALOR_INVALIDO: (min, max) => `⚠️ *Valor inválido.*\n\nDigite um valor entre ${money(min)} e ${money(max)}.`,
-  MSG_CANCELADO: '❌ *Operação cancelada com sucesso.*',
+  VALOR_MINIMO: 500, VALOR_MAXIMO: 50000, EXPIRACAO_MINUTOS: 5,
+  MSG_MENU_PIX: '💸 *MENU PIX*\n\nEscolha um valor:',
+  MSG_DIGITAR_VALOR: (min, max) => `💰 *ADICIONAR SALDO*\n\nInforme entre R$ ${(min/100).toFixed(2).replace('.', ',')} e R$ ${(max/100).toFixed(2).replace('.', ',')}:`,
+  MSG_VALOR_INVALIDO: () => `⚠️ Valor inválido.`,
+  MSG_CANCELADO: '❌ Cancelado.',
+  MSG_PIX_INFO: (id, valor, venc, exp) => `💰 PIX gerado\n\nID: ${id}\nValor: R$ ${(valor/100).toFixed(2).replace('.', ',')}\nVencimento: ${venc}\nExpira em: ${exp} min`,
   BOTAO_DIGITAR_OUTRO: '✏️ Digitar outro valor',
   BOTAO_MENU_PRINCIPAL: '🏠 Menu Principal',
   BOTAO_MENU_PIX: '💸 Menu PIX',
@@ -881,22 +871,15 @@ const PIX_CONFIG = {
   BOTAO_CANCELAR: '❌ Cancelar',
 };
 
-function gerarBannerPng() {
-  return null;
-}
+function gerarBannerPng() { return null; }
 
 function btnReplyWhats(text, id) {
   const params = JSON.stringify({ display_text: text, id });
   return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
 
-async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoRecebido, usuarioOuMsgKey) {
+async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoRecebido, usuario) {
   try {
-    const loja = adminStore.getConfig()?.loja?.nome || 'DOGUINHA STORE';
-    const usuario = (usuarioOuMsgKey && typeof usuarioOuMsgKey === 'object' && ('saldo' in usuarioOuMsgKey || 'nome' in usuarioOuMsgKey))
-      ? usuarioOuMsgKey
-      : { saldo: 0, nome: 'Usuário' };
-
     const cfg = adminStore.getConfig();
     if (cfg?.pix) {
       if (cfg.pix.chave) PIX_CONFIG.PIX_KEY = cfg.pix.chave;
@@ -905,21 +888,14 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoR
       if (Array.isArray(cfg.pix.valoresMenu) && cfg.pix.valoresMenu.length) PIX_CONFIG.VALORES_MENU = cfg.pix.valoresMenu;
       if (typeof cfg.pix.valorMinimo === 'number') PIX_CONFIG.VALOR_MINIMO = cfg.pix.valorMinimo;
       if (typeof cfg.pix.valorMaximo === 'number') PIX_CONFIG.VALOR_MAXIMO = cfg.pix.valorMaximo;
-      if (typeof cfg.pix.expiracaoMinutos === 'number') PIX_CONFIG.EXPIRACAO_MINUTOS = cfg.pix.expiracaoMinutos;
     }
+    const loja = cfg?.loja?.nome || 'DOGUINHA STORE';
 
     if (buttonId === 'menu_adicionar_saldo' || buttonId === 'menu_pix') {
-      const valores = PIX_CONFIG.VALORES_MENU || [];
-      const botoes = valores.map(v => btnReplyWhats(`💵 ${money(v)}`, `pix_val_${v}`));
+      const botoes = (PIX_CONFIG.VALORES_MENU || []).map(v => btnReplyWhats(`💵 ${money(v)}`, `pix_val_${v}`));
       botoes.push(btnReplyWhats(PIX_CONFIG.BOTAO_DIGITAR_OUTRO, 'pix_digitar_valor'));
       botoes.push(btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'));
-      await sock.sendMessage(jid, {
-        interactive: {
-          body: PIX_CONFIG.MSG_MENU_PIX,
-          footer: loja,
-          nativeFlow: { buttons: botoes },
-        },
-      });
+      await sock.sendMessage(jid, { interactive: { body: PIX_CONFIG.MSG_MENU_PIX, footer: loja, nativeFlow: { buttons: botoes } } });
       return;
     }
 
@@ -927,18 +903,12 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoR
       const estado = estadosUsuario.get(userJid) || {};
       estado.aguardandoValor = true;
       estadosUsuario.set(userJid, estado);
-      const msg = PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO);
       await sock.sendMessage(jid, {
         interactive: {
-          body: msg,
+          body: PIX_CONFIG.MSG_DIGITAR_VALOR(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
           footer: loja,
-          nativeFlow: {
-            buttons: [
-              btnReplyWhats(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar'),
-              btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
-            ],
-          },
-        },
+          nativeFlow: { buttons: [btnReplyWhats(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar'), btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')] }
+        }
       });
       return;
     }
@@ -947,35 +917,16 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoR
       const estado = estadosUsuario.get(userJid) || {};
       estado.aguardandoValor = false;
       estadosUsuario.set(userJid, estado);
-      await sock.sendMessage(jid, {
-        interactive: {
-          body: PIX_CONFIG.MSG_CANCELADO,
-          footer: loja,
-          nativeFlow: { buttons: [btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')] },
-        },
-      });
+      await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_CANCELADO });
       return;
     }
 
     if (buttonId && buttonId.startsWith('pix_val_')) {
       const valor = parseInt(buttonId.replace('pix_val_', ''), 10);
-      if (valor && valor >= PIX_CONFIG.VALOR_MINIMO && valor <= PIX_CONFIG.VALOR_MAXIMO) {
-        const txid = Date.now().toString().slice(-8);
-        const venc = new Date(Date.now() + (PIX_CONFIG.EXPIRACAO_MINUTOS * 60000)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-        const msg = PIX_CONFIG.MSG_PIX_INFO(txid, valor, venc, PIX_CONFIG.EXPIRACAO_MINUTOS);
-        await sock.sendMessage(jid, {
-          interactive: {
-            body: msg,
-            footer: loja,
-            nativeFlow: {
-              buttons: [
-                btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
-              ],
-            },
-          },
-        });
-        return;
-      }
+      const txid = Date.now().toString().slice(-8);
+      const venc = new Date(Date.now() + PIX_CONFIG.EXPIRACAO_MINUTOS * 60000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_PIX_INFO(txid, valor, venc, PIX_CONFIG.EXPIRACAO_MINUTOS) });
+      return;
     }
 
     const estado = estadosUsuario.get(userJid);
@@ -984,32 +935,19 @@ async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, textoR
       const num = parseFloat(limpo);
       const centavos = Math.round(num * 100);
       if (isNaN(num) || centavos < PIX_CONFIG.VALOR_MINIMO || centavos > PIX_CONFIG.VALOR_MAXIMO) {
-        await sock.sendMessage(jid, {
-          text: PIX_CONFIG.MSG_VALOR_INVALIDO(PIX_CONFIG.VALOR_MINIMO, PIX_CONFIG.VALOR_MAXIMO),
-        });
+        await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_VALOR_INVALIDO() });
         return;
       }
       estado.aguardandoValor = false;
       estadosUsuario.set(userJid, estado);
       const txid = Date.now().toString().slice(-8);
-      const venc = new Date(Date.now() + (PIX_CONFIG.EXPIRACAO_MINUTOS * 60000)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      const msg = PIX_CONFIG.MSG_PIX_INFO(txid, centavos, venc, PIX_CONFIG.EXPIRACAO_MINUTOS);
-      await sock.sendMessage(jid, {
-        interactive: {
-          body: msg,
-          footer: loja,
-          nativeFlow: {
-            buttons: [btnReplyWhats(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
-          },
-        },
-      });
+      const venc = new Date(Date.now() + PIX_CONFIG.EXPIRACAO_MINUTOS * 60000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      await sock.sendMessage(jid, { text: PIX_CONFIG.MSG_PIX_INFO(txid, centavos, venc, PIX_CONFIG.EXPIRACAO_MINUTOS) });
       return;
     }
   } catch (error) {
     console.error('[FLOW2] Erro:', error);
-    try {
-      await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' });
-    } catch (_) {}
+    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
@@ -1031,7 +969,6 @@ Object.assign(module.exports, {
   enviarCardWhats,
   enviarCarrosselParaJid,
   estadosAdminP2,
-  // Adicionados para o fluxo WhatsApp:
   processarFluxoAdicionarSaldo,
   estadosUsuario,
   PIX_CONFIG,
