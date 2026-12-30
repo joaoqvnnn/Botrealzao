@@ -171,6 +171,7 @@ function carregarUsuarios() {
         else u.identidades = new Set([jid]);
         if (!Array.isArray(u.compras)) u.compras = [];
         usuarios.set(jid, u);
+
         if (u.numero) usuariosPorNumero.set(String(u.numero).replace(/\D/g, ''), jid);
         for (const id of u.identidades) {
           const p = String(id).split('@')[0].split(':')[0];
@@ -196,6 +197,30 @@ function salvarUsuarios() {
   } catch (e) {
     console.warn('[USUARIOS] Erro ao salvar usuarios.json:', e.message);
   }
+}
+
+// ============================================================================
+// RESOLUÇÃO DE LID -> PN (NÚMERO REAL)
+// ============================================================================
+
+async function resolverPnDeLid(sock, lidJid) {
+  if (!lidJid || !String(lidJid).includes('@lid')) return null;
+  try {
+    const normLid = jidNormalizedUser(lidJid);
+    if (sock?.signalRepository?.lidMapping?.getPNForLID) {
+      const pn = await sock.signalRepository.lidMapping.getPNForLID(normLid);
+      if (pn) return jidNormalizedUser(pn);
+    }
+  } catch (_) {}
+
+  try {
+    if (sock?.lidMapping?.getPNForLID) {
+      const pn = await sock.lidMapping.getPNForLID(lidJid);
+      if (pn) return jidNormalizedUser(pn);
+    }
+  } catch (_) {}
+
+  return null;
 }
 
 // ============================================================================
@@ -227,9 +252,6 @@ function obterUsuario(userJid, pushName = 'Usuário') {
   return usuarios.get(userJid);
 }
 
-/**
- * Extrai identidades (PN/LID) priorizando o número real (@s.whatsapp.net).
- */
 function extrairIdentidadesMensagem(msg) {
   const ids = new Set();
   const numeros = new Set();
@@ -253,7 +275,6 @@ function extrairIdentidadesMensagem(msg) {
   }
 
   const idsArr = Array.from(ids);
-  // PN (@s.whatsapp.net) primeiro
   idsArr.sort((a, b) => {
     const aPn = a.endsWith('@s.whatsapp.net');
     const bPn = b.endsWith('@s.whatsapp.net');
@@ -266,12 +287,12 @@ function extrairIdentidadesMensagem(msg) {
 }
 
 /**
- * Resolve/vincula o usuário no mapa considerando LID + PN.
+ * Vincula LID + PN + número real, priorizando sempre o PN (@s.whatsapp.net).
  */
 function resolverOuCriarUsuario(jidChat, identidades, pushName) {
-  // 1. Procura registro já existente por qualquer identidade ou número
   let userKeyExistente = null;
 
+  // 1. Procura por qualquer identidade existente
   for (const id of identidades.ids) {
     if (usuarios.has(id)) {
       userKeyExistente = id;
@@ -279,6 +300,7 @@ function resolverOuCriarUsuario(jidChat, identidades, pushName) {
     }
   }
 
+  // 2. Procura por número já mapeado
   if (!userKeyExistente) {
     for (const n of identidades.numeros) {
       if (usuariosPorNumero.has(n)) {
@@ -291,29 +313,36 @@ function resolverOuCriarUsuario(jidChat, identidades, pushName) {
     }
   }
 
-  // 2. Define a chave canônica: PN se existir, senão o jidChat
+  // 3. Define chave canônica: registro existente -> PN -> jidChat
   const pnId = identidades.ids.find(i => i.endsWith('@s.whatsapp.net'));
   const chaveCanonica = userKeyExistente || pnId || jidChat;
 
   const usuario = obterUsuario(chaveCanonica, pushName || 'Usuário');
 
-  // 3. Atualiza nome e chatJid atual (para envio de mensagens)
   if (pushName) usuario.nome = pushName;
   usuario.chatJid = jidChat;
 
-  // 4. Vincula todas as identidades
   for (const id of identidades.ids) usuario.identidades.add(id);
 
-  // 5. Atualiza número real (prioriza PN de 10 a 13 dígitos)
+  // 4. Atualiza número real (PN) se disponível
   const pnNumero = pnId
     ? pnId.split('@')[0].split(':')[0]
     : identidades.numeros.find(n => /^55\d{10,11}$/.test(n)) ||
       identidades.numeros.find(n => /^\d{10,13}$/.test(n)) ||
       null;
 
-  if (pnNumero) usuario.numero = pnNumero;
+  if (pnNumero) {
+    usuario.numero = pnNumero;
+  } else if (!usuario.numero || String(usuario.numero).length >= 14) {
+    // Evita exibir LID (15 dígitos) como número principal quando não há PN
+    if (usuario.numero && String(usuario.numero).length <= 13) {
+      // mantém
+    } else if (pnNumero) {
+      usuario.numero = pnNumero;
+    }
+  }
 
-  // 6. Mapeia todos os números/identidades para a chave canônica
+  // 5. Mapeia todos os números/identidades para a chave canônica
   for (const id of identidades.ids) {
     const parte = id.split('@')[0].split(':')[0];
     if (/^\d{8,15}$/.test(parte)) usuariosPorNumero.set(parte, chaveCanonica);
@@ -321,12 +350,8 @@ function resolverOuCriarUsuario(jidChat, identidades, pushName) {
   if (usuario.numero) usuariosPorNumero.set(String(usuario.numero), chaveCanonica);
   usuariosPorNumero.set(chaveCanonica.split('@')[0].split(':')[0], chaveCanonica);
 
-  // 7. Se a chave canônica mudou em relação ao jidChat, aponta o jidChat também
   if (chaveCanonica !== jidChat && !usuarios.has(jidChat)) {
-    usuariosPorNumero.set(
-      jidChat.split('@')[0].split(':')[0],
-      chaveCanonica
-    );
+    usuariosPorNumero.set(jidChat.split('@')[0].split(':')[0], chaveCanonica);
   }
 
   return { usuario, chaveCanonica };
@@ -720,8 +745,8 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
   }
   if (
     !buttonId && texto &&
-    flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo &&
-    /^\d{6}$/.test(texto.trim())
+    (flow3.estadosPremium?.get?.(userJid)?.aguardandoCampoCredenciais ||
+     flow3.estadosPremium?.get?.(userJid)?.aguardandoCodigo)
   ) {
     return flow3.processarFluxoPremium(sock, jid, userJid, null, texto, usuario);
   }
@@ -744,6 +769,9 @@ async function rotearMensagem(sock, jid, userJid, identidades, buttonId, texto, 
     (buttonId && buttonId.startsWith('associados_'))
   ) {
     return flow5.processarFluxoAssociados(sock, jid, userJid, buttonId, texto, usuario);
+  }
+  if (!buttonId && texto && flow5.estadosAssociados?.get?.(userJid)?.aguardandoValorComissao) {
+    return flow5.processarFluxoAssociados(sock, jid, userJid, null, texto, usuario);
   }
 
   // ---------- Fluxo 6: Aviso de Estoque / Segurança ----------
@@ -780,6 +808,20 @@ async function processarMensagem(sock, msg) {
 
     const identidades = extrairIdentidadesMensagem(msg);
     const pushName = msg.pushName || 'Usuário';
+
+    // Se só veio LID, tenta resolver o PN real automaticamente
+    const temPn = identidades.ids.some(i => i.endsWith('@s.whatsapp.net'));
+    if (!temPn) {
+      const lidId = identidades.ids.find(i => i.endsWith('@lid')) || jid;
+      const pnResolvido = await resolverPnDeLid(sock, lidId);
+      if (pnResolvido) {
+        identidades.ids.unshift(pnResolvido);
+        const pnNum = pnResolvido.split('@')[0].split(':')[0];
+        if (/^\d{10,13}$/.test(pnNum) && !identidades.numeros.includes(pnNum)) {
+          identidades.numeros.unshift(pnNum);
+        }
+      }
+    }
 
     // Resolve usuário vinculando LID + PN (número real)
     const { usuario, chaveCanonica: userJid } = resolverOuCriarUsuario(jid, identidades, pushName);
@@ -880,21 +922,27 @@ async function iniciarBot() {
   sockGlobal = sock;
   sock.ev.on('creds.update', saveCreds);
 
-  // Mapeia LID <-> PN automaticamente quando o Baileys atualizar contatos
+  // Atualiza mapeamento LID <-> PN automaticamente
   sock.ev.on('lid-mapping.update', (mapping) => {
     try {
       if (mapping?.lid && mapping?.pn) {
         const lid = jidNormalizedUser(mapping.lid);
         const pn = jidNormalizedUser(mapping.pn);
         const pnNum = pn.split('@')[0].split(':')[0];
-        let chave = usuarios.has(pn) ? pn : (usuarios.has(lid) ? lid : pn);
-        const u = usuarios.get(chave);
+        const lidNum = lid.split('@')[0].split(':')[0];
+
+        let chave = usuarios.has(pn) ? pn : (usuarios.has(lid) ? lid : null);
+        if (!chave) {
+          const porNum = usuariosPorNumero.get(pnNum) || usuariosPorNumero.get(lidNum);
+          if (porNum && usuarios.has(porNum)) chave = porNum;
+        }
+
+        const u = chave ? usuarios.get(chave) : null;
         if (u) {
           u.identidades.add(lid);
           u.identidades.add(pn);
           if (/^\d{10,13}$/.test(pnNum)) u.numero = pnNum;
           usuariosPorNumero.set(pnNum, chave);
-          const lidNum = lid.split('@')[0].split(':')[0];
           usuariosPorNumero.set(lidNum, chave);
           salvarUsuarios();
         }
@@ -1005,8 +1053,10 @@ function registrarHandlersTelegram(bot) {
       `• \`/setgrupojid <jid@g.us>\` — configurar grupo pelo JID\n` +
       `• \`/setcanal <link>\` — configurar canal pelo link\n` +
       `• \`/setcanaljid <jid@newsletter>\` — configurar canal pelo JID\n` +
+      `• \`/setlinkproduto <id> <url>\` — link de ativar produto\n` +
       `• \`/addsaldo 554499564227 50\` — adicionar saldo\n` +
       `• \`/setsaldo 554499564227 100\` — definir saldo\n` +
+      `• \`/vincular <lid_ou_jid> <numero>\` — vincular LID ao número\n` +
       `• \`/listusers\` — listar usuários\n` +
       `• \`/canalmodo auto|strict|liberado\` — modo do canal\n` +
       `• \`/links\` — ver configurações\n` +
@@ -1028,6 +1078,20 @@ function registrarHandlersTelegram(bot) {
   bot.hears(/^(\d{10,15})$/, async (ctx) => {
     if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
     await gerarCodigoPareamento(ctx, ctx.match[1]);
+  });
+
+  // /setlinkproduto <id> <url>
+  bot.hears(/^\/setlinkproduto\s+(\S+)\s+(https?:\/\/\S+)$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const id = ctx.match[1].toLowerCase().trim();
+    const url = ctx.match[2].trim();
+    const produto = flow3.PREMIUM_CONFIG.PRODUTOS.find(p => p.id === id);
+    if (!produto) {
+      return ctx.reply(`❌ Produto não encontrado.\nIDs: ${flow3.PREMIUM_CONFIG.PRODUTOS.map(p => p.id).join(', ')}`);
+    }
+    produto.link = url;
+    if (typeof flow3.salvarLinksProdutos === 'function') flow3.salvarLinksProdutos();
+    await ctx.reply(`✅ Link do produto *${produto.nome}* atualizado:\n${url}`, { parse_mode: 'Markdown' });
   });
 
   // /addsaldo <numero> <valor>
@@ -1052,8 +1116,15 @@ function registrarHandlersTelegram(bot) {
     const usuario = usuarios.get(userKey);
     const anterior = usuario.saldo || 0;
     usuario.saldo = anterior + valor;
-    usuario.numero = usuario.numero || numero;
+    usuario.numero = numero;
     usuariosPorNumero.set(numero, userKey);
+    if (usuario.chatJid) {
+      usuariosPorNumero.set(String(usuario.chatJid).split('@')[0].split(':')[0], userKey);
+    }
+    for (const id of usuario.identidades || []) {
+      const parte = String(id).split('@')[0].split(':')[0];
+      if (/^\d{8,15}$/.test(parte)) usuariosPorNumero.set(parte, userKey);
+    }
     salvarUsuarios();
 
     await ctx.reply(
@@ -1065,7 +1136,6 @@ function registrarHandlersTelegram(bot) {
       { parse_mode: 'Markdown' }
     );
 
-    // Avisa o usuário no WhatsApp (usa chatJid se existir, senão o JID canônico)
     try {
       const destino = usuario.chatJid || userKey;
       if (sockGlobal?.user && destino) {
@@ -1077,9 +1147,7 @@ function registrarHandlersTelegram(bot) {
               `💳 Saldo atual: R$ ${(usuario.saldo / 100).toFixed(2).replace('.', ',')}`,
             footer: CONFIG.LOJA_NOME,
             nativeFlow: {
-              buttons: [
-                btnReply('🏠 Menu Principal', 'menu_principal'),
-              ],
+              buttons: [btnReply('🏠 Menu Principal', 'menu_principal')],
             },
           },
         });
@@ -1108,11 +1176,57 @@ function registrarHandlersTelegram(bot) {
     const usuario = usuarios.get(userKey);
     const anterior = usuario.saldo || 0;
     usuario.saldo = valor;
+    usuario.numero = numero;
     usuariosPorNumero.set(numero, userKey);
     salvarUsuarios();
 
     await ctx.reply(
       `✅ *Saldo definido!*\n\n📱 Número: ${usuario.numero}\n👛 Anterior: R$ ${(anterior / 100).toFixed(2).replace('.', ',')}\n💳 Atual: R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  // /vincular <lid_ou_jid> <numero>
+  bot.hears(/^\/vincular\s+(\S+)\s+(\d{10,15})$/i, async (ctx) => {
+    if (!isOwner(ctx)) return ctx.reply('⛔ Apenas o dono.');
+    const idInformado = ctx.match[1].trim();
+    const numero = ctx.match[2].replace(/\D/g, '');
+    const idLimpo = idInformado.includes('@') ? jidNormalizedUser(idInformado) : `${idInformado}@lid`;
+
+    let userKey = encontrarUsuarioPorNumero(numero);
+    if (!userKey) {
+      userKey = `${numero}@s.whatsapp.net`;
+      const novo = criarRegistroUsuario(userKey, 'Cliente');
+      novo.verificado = true;
+      usuarios.set(userKey, novo);
+    }
+
+    // Se existir registro no LID/JID informado, mescla para o userKey do número
+    const existente = usuarios.get(idLimpo);
+    const usuario = usuarios.get(userKey);
+
+    if (existente && existente !== usuario) {
+      usuario.saldo = (usuario.saldo || 0) + (existente.saldo || 0);
+      usuario.bonus = (usuario.bonus || 0) + (existente.bonus || 0);
+      usuario.comissoes = (usuario.comissoes || 0) + (existente.comissoes || 0);
+      usuario.verificado = usuario.verificado || existente.verificado;
+      if (Array.isArray(existente.compras)) {
+        usuario.compras = [...(usuario.compras || []), ...existente.compras];
+      }
+      if (existente.chatJid) usuario.chatJid = existente.chatJid;
+      for (const id of existente.identidades || []) usuario.identidades.add(id);
+      usuarios.delete(idLimpo);
+    }
+
+    usuario.numero = numero;
+    usuario.identidades.add(idLimpo);
+    usuario.identidades.add(`${numero}@s.whatsapp.net`);
+    usuariosPorNumero.set(numero, userKey);
+    usuariosPorNumero.set(idLimpo.split('@')[0].split(':')[0], userKey);
+    salvarUsuarios();
+
+    await ctx.reply(
+      `✅ *Vínculo realizado!*\n\n🆔 ID: \`${idLimpo}\`\n📱 Número: ${numero}\n👛 Saldo: R$ ${((usuario.saldo || 0) / 100).toFixed(2).replace('.', ',')}`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -1449,6 +1563,7 @@ module.exports = {
   verificarParticipacao,
   resolverJidGrupo,
   resolverJidCanal,
+  resolverPnDeLid,
   carregarConfigLinks,
   salvarConfigLinks,
   carregarUsuarios,
