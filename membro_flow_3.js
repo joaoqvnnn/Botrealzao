@@ -574,14 +574,23 @@ function registrar(bot, helpers) {
 }
 
 // ============================================================================
-// EXPORTS
+// FLUXO WHATSAPP — PREMIUM (ADICIONADO PARA CORRIGIR O ERRO)
 // ============================================================================
 
-Object.assign(module.exports, {
-  registrar,
-  estadosAdminP3,
-  sincronizarComFluxos,
-  calcularBonusDeposito,
-  calcularComissaoAfiliado,
-  aplicarBonusRegistro,
-});
+const estadosPremium = new Map();
+
+const PREMIUM_CONFIG = {
+  PRODUTOS: [
+    { id: 'netflix', nome: 'NETFLIX PREMIUM', descricao: 'Conta Netflix 4K', preco: 1500, estoque: 10, link: '', imagem: '' },
+    { id: 'spotify', nome: 'SPOTIFY PREMIUM', descricao: 'Conta Spotify', preco: 1200, estoque: 10, link: '', imagem: '' },
+    { id: 'disney', nome: 'DISNEY+', descricao: 'Conta Disney+', preco: 900, estoque: 10, link: '', imagem: '' },
+    { id: 'hbo', nome: 'HBO MAX', descricao: 'Conta HBO Max', preco: 1100, estoque: 10, link: '', imagem: '' },
+    { id: 'prime', nome: 'PRIME VIDEO', descricao: 'Conta Prime Video', preco: 800, estoque: 10, link: '', imagem: '' },
+    { id: 'youtube', nome: 'YOUTUBE PREMIUM', descricao: 'Conta YouTube Premium', preco: 1000, estoque: 10, link: '', imagem: '' },
+  ],
+  MSG_LISTA_TITLE: '📁 Ver Serviços',
+  MSG_LISTA_BODY: `👇 *Clique em Ver Serviços e confira nossas assinaturas premium!* 📺 🎧\n\n💎 Qualidade, variedade e preços especiais em um só lugar!`,
+  MSG_LISTA_FOOTER: 'DOGUINHA STORE',
+  MSG_LISTA_BOTAO: '📁 Ver Serviços',
+  MSG_DETALHE: (nome, preco, saldo, estoque) =>
+    `🛍️ *SERVIÇO
