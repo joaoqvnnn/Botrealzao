@@ -589,8 +589,245 @@ const PREMIUM_CONFIG = {
     { id: 'youtube', nome: 'YOUTUBE PREMIUM', descricao: 'Conta YouTube Premium', preco: 1000, estoque: 10, link: '', imagem: '' },
   ],
   MSG_LISTA_TITLE: '📁 Ver Serviços',
-  MSG_LISTA_BODY: `👇 *Clique em Ver Serviços e confira nossas assinaturas premium!* 📺 🎧\n\n💎 Qualidade, variedade e preços especiais em um só lugar!`,
+  MSG_LISTA_BODY:
+    `👇 *Clique em Ver Serviços e confira nossas assinaturas premium!* 📺 🎧\n\n` +
+    `💎 Qualidade, variedade e preços especiais em um só lugar!`,
   MSG_LISTA_FOOTER: 'DOGUINHA STORE',
   MSG_LISTA_BOTAO: '📁 Ver Serviços',
   MSG_DETALHE: (nome, preco, saldo, estoque) =>
-    `🛍️ *SERVIÇO
+    `🛍️ *SERVIÇO:* ${nome} 🛍️\n\n` +
+    `├💸┤ *VALOR:* ${money(preco)}\n` +
+    `├💰┤ *SEU SALDO:* ${money(saldo)}\n` +
+    `└📦┘ *ESTOQUE:* ${estoque}`,
+  MSG_CONFIRMACAO: (nome, preco, saldo) =>
+    `🛍️ *CONFIRMAÇÃO DO PEDIDO*\n\n` +
+    `📦 Produto: ${nome}\n💰 Valor: ${money(preco)}\n👛 Seu saldo: ${money(saldo)}\n\n` +
+    `Deseja confirmar a compra?`,
+  MSG_COMPRA_SUCESSO: (nome, preco, saldoRestante) =>
+    `🎉 *COMPRA REALIZADA COM SUCESSO!*\n\n` +
+    `📦 Produto: ${nome}\n💰 Valor pago: ${money(preco)}\n👛 Saldo restante: ${money(saldoRestante)}\n\n` +
+    `Obrigado por comprar na DOGUINHA STORE! 🐶`,
+  MSG_COMPRA_CANCELADA: `❌ *Compra cancelada com sucesso.*\n\nSeu saldo não foi descontado.`,
+  MSG_SALDO_INSUFICIENTE: `⚠️ *Saldo insuficiente!*\n\nVocê não tem saldo suficiente para realizar esta compra. Adicione saldo e tente novamente.`,
+  MSG_ESTOQUE_ESGOTADO: `⚠️ *Estoque esgotado!*\n\nEste produto não está mais disponível.`,
+  MSG_PEDIR_CODIGO: `📧 *Digite o código que enviei para receber seu produto.*`,
+  MSG_CODIGO_INCORRETO: (tentativas) => `❌ *Código incorreto.*\n\nVocê ainda tem ${tentativas} tentativa(s).`,
+  MSG_CODIGO_EXPIRADO: `⏰ *Código expirado.*\n\nVamos recomeçar quando quiser.`,
+  MSG_EMAIL_CONFIRMADO: (email) => `✅ *E-mail confirmado!*\n\nSua identidade foi validada com sucesso.\nE-mail: ${email}`,
+};
+
+function salvarLinksProdutos() {
+  try {
+    const fs = require('fs');
+    const path = require('path');
+    const dir = process.env.AUTH_FOLDER || './auth_info_baileys';
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const obj = {};
+    for (const p of PREMIUM_CONFIG.PRODUTOS) obj[p.id] = p.link || '';
+    fs.writeFileSync(path.join(dir, 'produtos_links.json'), JSON.stringify(obj, null, 2));
+  } catch (_) {}
+}
+
+function getProdutoPremium(id) {
+  return (PREMIUM_CONFIG.PRODUTOS || []).find(p => p.id === id) || null;
+}
+
+function btnReplyPremium(text, id) {
+  const params = JSON.stringify({ display_text: text, id });
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
+}
+
+function btnUrlPremium(text, url) {
+  const params = JSON.stringify({ display_text: text, url, merchant_url: url });
+  return { type: 'cta_url', name: 'cta_url', text, url, buttonParamsJson: params, paramsJson: params };
+}
+
+async function processarFluxoPremium(sock, jid, userJid, buttonId, textoRecebido, usuario) {
+  try {
+    if (!usuario || typeof usuario !== 'object') {
+      usuario = { saldo: 0, compras: [], nome: 'Usuário' };
+    }
+    const loja = adminStore.getConfig()?.loja?.nome || PREMIUM_CONFIG.MSG_LISTA_FOOTER || 'DOGUINHA STORE';
+
+    if (buttonId === 'menu_assinaturas') {
+      const botoes = PREMIUM_CONFIG.PRODUTOS.map(p =>
+        btnReplyPremium(`${p.nome} • ${money(p.preco)}`, `premium_comprar_${p.id}`)
+      );
+      botoes.push(btnReplyPremium('🏠 Menu Principal', 'menu_principal'));
+
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: typeof PREMIUM_CONFIG.MSG_LISTA_BODY === 'function' ? PREMIUM_CONFIG.MSG_LISTA_BODY() : PREMIUM_CONFIG.MSG_LISTA_BODY,
+          footer: loja,
+          nativeFlow: { buttons: botoes },
+        },
+      });
+      return;
+    }
+
+    if (buttonId && buttonId.startsWith('premium_comprar_')) {
+      const id = buttonId.replace('premium_comprar_', '');
+      const prod = getProdutoPremium(id);
+      if (!prod) return sock.sendMessage(jid, { text: '⚠️ Produto não encontrado.' });
+
+      const texto = typeof PREMIUM_CONFIG.MSG_DETALHE === 'function'
+        ? PREMIUM_CONFIG.MSG_DETALHE(prod.nome, prod.preco, usuario.saldo || 0, prod.estoque || 0)
+        : String(PREMIUM_CONFIG.MSG_DETALHE || '');
+
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: texto,
+          footer: loja,
+          nativeFlow: {
+            buttons: [
+              btnReplyPremium('🛒 Comprar', `premium_confirmar_${prod.id}`),
+              btnReplyPremium('❌ Cancelar', 'premium_cancelar'),
+            ],
+          },
+        },
+      });
+      return;
+    }
+
+    if (buttonId && buttonId.startsWith('premium_confirmar_')) {
+      const id = buttonId.replace('premium_confirmar_', '');
+      const prod = getProdutoPremium(id);
+      if (!prod) return sock.sendMessage(jid, { text: '⚠️ Produto não encontrado.' });
+
+      if ((prod.estoque || 0) <= 0) {
+        return sock.sendMessage(jid, { text: PREMIUM_CONFIG.MSG_ESTOQUE_ESGOTADO });
+      }
+      if ((usuario.saldo || 0) < prod.preco) {
+        return sock.sendMessage(jid, {
+          interactive: {
+            body: PREMIUM_CONFIG.MSG_SALDO_INSUFICIENTE,
+            footer: loja,
+            nativeFlow: {
+              buttons: [
+                btnReplyPremium('💸 Adicionar Saldo', 'menu_adicionar_saldo'),
+                btnReplyPremium('🏠 Menu Principal', 'menu_principal'),
+              ],
+            },
+          },
+        });
+      }
+
+      usuario.saldo = (usuario.saldo || 0) - prod.preco;
+      prod.estoque = Math.max(0, (prod.estoque || 0) - 1);
+
+      if (!Array.isArray(usuario.compras)) usuario.compras = [];
+      usuario.compras.push({
+        id: prod.id,
+        nome: prod.nome,
+        preco: prod.preco,
+        data: new Date().toISOString(),
+        link: prod.link || '',
+      });
+
+      const texto = typeof PREMIUM_CONFIG.MSG_COMPRA_SUCESSO === 'function'
+        ? PREMIUM_CONFIG.MSG_COMPRA_SUCESSO(prod.nome, prod.preco, usuario.saldo)
+        : String(PREMIUM_CONFIG.MSG_COMPRA_SUCESSO || '');
+
+      const botoes = [];
+      if (prod.link) botoes.push(btnUrlPremium('🔗 Ativar Produto', prod.link));
+      botoes.push(btnReplyPremium('📋 Minha Conta', 'menu_minha_conta'));
+      botoes.push(btnReplyPremium('🏠 Menu Principal', 'menu_principal'));
+
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: texto + (prod.link ? `\n\n🔗 *Link de ativação:* ${prod.link}` : ''),
+          footer: loja,
+          nativeFlow: { buttons: botoes },
+        },
+      });
+      return;
+    }
+
+    if (buttonId === 'premium_cancelar') {
+      return sock.sendMessage(jid, {
+        interactive: {
+          body: typeof PREMIUM_CONFIG.MSG_COMPRA_CANCELADA === 'function' ? PREMIUM_CONFIG.MSG_COMPRA_CANCELADA() : String(PREMIUM_CONFIG.MSG_COMPRA_CANCELADA || '❌ Cancelado.'),
+          footer: loja,
+          nativeFlow: {
+            buttons: [
+              btnReplyPremium('📁 Assinaturas Premium', 'menu_assinaturas'),
+              btnReplyPremium('🏠 Menu Principal', 'menu_principal'),
+            ],
+          },
+        },
+      });
+    }
+
+    if (buttonId && (buttonId.startsWith('premium_ativar_') || buttonId.startsWith('premium_credenciais_'))) {
+      const id = buttonId.replace(/^premium_(ativar|credenciais)_/, '');
+      const prod = getProdutoPremium(id);
+      if (!prod?.link) return sock.sendMessage(jid, { text: '⚠️ Link de ativação ainda não configurado.' });
+      return sock.sendMessage(jid, {
+        interactive: {
+          body: `🔗 *${prod.nome}*\n\nClique abaixo para ativar seu produto.`,
+          footer: loja,
+          nativeFlow: {
+            buttons: [
+              btnUrlPremium('🔗 Ativar Produto', prod.link),
+              btnReplyPremium('🏠 Menu Principal', 'menu_principal'),
+            ],
+          },
+        },
+      });
+    }
+
+    if (buttonId === 'premium_validar_codigo' || buttonId === 'premium_confirmar_cadastro') {
+      const estado = estadosPremium.get(userJid) || {};
+      estado.aguardandoCodigo = true;
+      estadosPremium.set(userJid, estado);
+      return sock.sendMessage(jid, { text: PREMIUM_CONFIG.MSG_PEDIR_CODIGO });
+    }
+
+    if (buttonId === 'premium_cancelar_credenciais') {
+      const estado = estadosPremium.get(userJid) || {};
+      estado.aguardandoCodigo = false;
+      estado.aguardandoCampoCredenciais = false;
+      estadosPremium.set(userJid, estado);
+      return sock.sendMessage(jid, { text: '❌ Operação cancelada. Use o menu para continuar.' });
+    }
+
+    const estado = estadosPremium.get(userJid);
+    if (!buttonId && textoRecebido &&
+        (estado?.aguardandoCampoCredenciais || estado?.aguardandoCodigo)) {
+      estado.aguardandoCodigo = false;
+      estado.aguardandoCampoCredenciais = false;
+      estadosPremium.set(userJid, estado);
+      return sock.sendMessage(jid, {
+        text: typeof PREMIUM_CONFIG.MSG_EMAIL_CONFIRMADO === 'function'
+          ? PREMIUM_CONFIG.MSG_EMAIL_CONFIRMADO(textoRecebido)
+          : `✅ *Confirmado!* (${textoRecebido})`,
+      });
+    }
+
+  } catch (error) {
+    console.error('[FLOW3] Erro:', error);
+    try {
+      await sock.sendMessage(jid, {
+        text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.',
+      });
+    } catch (_) {}
+  }
+}
+
+// ============================================================================
+// EXPORTS
+// ============================================================================
+
+Object.assign(module.exports, {
+  registrar,
+  estadosAdminP3,
+  sincronizarComFluxos,
+  calcularBonusDeposito,
+  calcularComissaoAfiliado,
+  aplicarBonusRegistro,
+  // Adicionados para o fluxo WhatsApp:
+  processarFluxoPremium,
+  estadosPremium,
+  PREMIUM_CONFIG,
+  salvarLinksProdutos,
+});
