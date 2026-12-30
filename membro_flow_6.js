@@ -1,9 +1,4 @@
 // membro_flow_6.js
-// ============================================================================
-// FLUXO 6: Central de Avisos (List multi-seleção / Flow opcional)
-//          + Rate Limit + Bloqueio por Saída
-// ============================================================================
-
 const { jidNormalizedUser } = require('@whiskeysockets/baileys');
 const fs = require('fs');
 const path = require('path');
@@ -13,16 +8,9 @@ const AVISOS_FILE = path.join(AUTH_FOLDER, 'avisos_estoque.json');
 
 const SEGURANCA_CONFIG = {
   LOJA_NOME: process.env.LOJA_NOME || 'DOGUINHA STORE',
-
-  // Opcional: se tiver um Flow ID oficial da Meta, use /setflowaviso.
-  // Sem ele, o bot usa a Lista nativa automática.
-  FLOW_AVISO_ID: process.env.FLOW_AVISO_ID || '',
-  FLOW_BANNER_URL: process.env.FLOW_BANNER_URL || '',
-
   RATE_LIMIT_MAX_MENSAGENS: 8,
   RATE_LIMIT_JANELA_SEGUNDOS: 10,
   RATE_LIMIT_BLOQUEIO_SEGUNDOS: 497,
-
   PRODUTOS_AVISO: [
     { id: 'netflix', nome: '🎬 Netflix Premium', preco: 1500, estoque: 10 },
     { id: 'spotify', nome: '🟢 Spotify Premium', preco: 1200, estoque: 5 },
@@ -31,35 +19,20 @@ const SEGURANCA_CONFIG = {
     { id: 'prime', nome: '🔵 Prime Video', preco: 800, estoque: 15 },
     { id: 'youtube', nome: '🔴 YouTube Premium', preco: 1000, estoque: 6 },
   ],
-
-  MSG_BLOQUEIO_TEMPORARIO: (tempoFormatado) =>
-    `🚫 *ACESSO TEMPORARIAMENTE BLOQUEADO*\n\n` +
-    `Identificamos um excesso de solicitações na sua conta.\n` +
-    `Por segurança, seu acesso foi temporariamente limitado.\n\n` +
-    `⏳ Tente novamente em: *${tempoFormatado}*\n\n` +
-    `O acesso será liberado automaticamente.`,
-
+  MSG_BLOQUEIO_TEMPORARIO: (t) =>
+    `🚫 *ACESSO TEMPORARIAMENTE BLOQUEADO*\n\nIdentificamos um excesso de solicitações na sua conta.\nPor segurança, seu acesso foi temporariamente limitado.\n\n⏳ Tente novamente em: *${t}*\n\nO acesso será liberado automaticamente.`,
   MSG_BLOQUEIO_SAIDA:
-    `🚫 *ACESSO REVOGADO*\n\n` +
-    `Detectamos que você saiu do nosso *Canal* ou *Grupo*.\n\n` +
-    `Para continuar usando nossos serviços, é obrigatório permanecer inscrito em ambos.\n\n` +
-    `Entre novamente no Canal e no Grupo e clique em *Verificar Participação*.`,
-
+    `🚫 *ACESSO REVOGADO*\n\nDetectamos que você saiu do nosso *Canal* ou *Grupo*.\n\nPara continuar usando nossos serviços, é obrigatório permanecer inscrito em ambos.\n\nEntre novamente no Canal e no Grupo e clique em *Verificar Participação*.`,
   MSG_AVISO_SALVO: (ativos, acao) =>
-    `✅ *Preferências salvas!*\n\n` +
-    `Ação: *${acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*\n\n` +
+    `✅ *Preferências salvas!*\n\nAção: *${acao === 'desativar' ? 'Não quero receber (Desativado)' : 'Quero receber avisos (Ativado)'}*\n\n` +
     (ativos.length > 0
-      ? `Produtos monitorados:\n${ativos.map(p => `📦 ${p.nome}`).join('\n')}`
-      : `Nenhum produto selecionado para aviso.`),
+      ? `Produtos com aviso ativo:\n${ativos.map(p => `📦 ${p.nome}`).join('\n')}`
+      : `Nenhum produto com aviso ativo.`),
 };
 
 const rateLimitEstado = new Map();
 const avisosEstoqueEstado = new Map();
 const participacaoEstado = new Map();
-
-// ============================================================================
-// UTILITÁRIOS
-// ============================================================================
 
 function formatarTempo(segundos) {
   const min = Math.floor(segundos / 60);
@@ -67,34 +40,18 @@ function formatarTempo(segundos) {
   return `${min}m ${seg.toString().padStart(2, '0')}s`;
 }
 
-// Botão compatível com iOS (Baileys 7.3.0)
 function btnReply(text, id) {
   const params = JSON.stringify({ display_text: text, id });
-  return {
-    type: 'quick_reply',
-    name: 'quick_reply',
-    text,
-    id,
-    buttonParamsJson: params,
-    paramsJson: params,
-  };
+  return { type: 'quick_reply', name: 'quick_reply', text, id, buttonParamsJson: params, paramsJson: params };
 }
-
-// ============================================================================
-// PERSISTÊNCIA DOS AVISOS
-// ============================================================================
 
 function carregarAvisosEstoque() {
   try {
     if (fs.existsSync(AVISOS_FILE)) {
       const data = JSON.parse(fs.readFileSync(AVISOS_FILE, 'utf8'));
-      for (const [k, v] of Object.entries(data || {})) {
-        avisosEstoqueEstado.set(k, v);
-      }
+      for (const [k, v] of Object.entries(data || {})) avisosEstoqueEstado.set(k, v);
     }
-  } catch (e) {
-    console.warn('[FLOW6] Erro ao carregar avisos_estoque.json:', e.message);
-  }
+  } catch (_) {}
 }
 
 function salvarAvisosEstoque() {
@@ -104,58 +61,35 @@ function salvarAvisosEstoque() {
     const obj = {};
     for (const [k, v] of avisosEstoqueEstado.entries()) obj[k] = v;
     fs.writeFileSync(AVISOS_FILE, JSON.stringify(obj, null, 2));
-  } catch (e) {
-    console.warn('[FLOW6] Erro ao salvar avisos_estoque.json:', e.message);
-  }
+  } catch (_) {}
 }
-
-// ============================================================================
-// RATE LIMIT (ANTI-SPAM)
-// ============================================================================
 
 function verificarRateLimit(userJid) {
   const agora = Date.now();
   const estado = rateLimitEstado.get(userJid) || { mensagens: [], bloqueadoAte: null };
-
   if (estado.bloqueadoAte && agora < estado.bloqueadoAte) {
-    return {
-      bloqueado: true,
-      tempoRestante: Math.ceil((estado.bloqueadoAte - agora) / 1000),
-    };
+    return { bloqueado: true, tempoRestante: Math.ceil((estado.bloqueadoAte - agora) / 1000) };
   }
-
   if (estado.bloqueadoAte && agora >= estado.bloqueadoAte) {
     estado.bloqueadoAte = null;
     estado.mensagens = [];
   }
-
   estado.mensagens.push(agora);
   const janelaMs = SEGURANCA_CONFIG.RATE_LIMIT_JANELA_SEGUNDOS * 1000;
   estado.mensagens = estado.mensagens.filter(t => agora - t < janelaMs);
-
   if (estado.mensagens.length > SEGURANCA_CONFIG.RATE_LIMIT_MAX_MENSAGENS) {
     estado.bloqueadoAte = agora + SEGURANCA_CONFIG.RATE_LIMIT_BLOQUEIO_SEGUNDOS * 1000;
     estado.mensagens = [];
     rateLimitEstado.set(userJid, estado);
-    return {
-      bloqueado: true,
-      tempoRestante: SEGURANCA_CONFIG.RATE_LIMIT_BLOQUEIO_SEGUNDOS,
-    };
+    return { bloqueado: true, tempoRestante: SEGURANCA_CONFIG.RATE_LIMIT_BLOQUEIO_SEGUNDOS };
   }
-
   rateLimitEstado.set(userJid, estado);
   return { bloqueado: false, tempoRestante: null };
 }
 
 async function enviarBloqueioTemporario(sock, jid, tempoRestante) {
-  await sock.sendMessage(jid, {
-    text: SEGURANCA_CONFIG.MSG_BLOQUEIO_TEMPORARIO(formatarTempo(tempoRestante)),
-  });
+  await sock.sendMessage(jid, { text: SEGURANCA_CONFIG.MSG_BLOQUEIO_TEMPORARIO(formatarTempo(tempoRestante)) });
 }
-
-// ============================================================================
-// VERIFICAÇÃO CONTÍNUA DE PARTICIPAÇÃO
-// ============================================================================
 
 async function verificarParticipacaoContinua(sock, userJid, grupoJid) {
   try {
@@ -168,9 +102,8 @@ async function verificarParticipacaoContinua(sock, userJid, grupoJid) {
         break;
       }
     }
-    // Canal em modo fallback auto (compatível com Baileys sem newsletterFollowers)
     return { noGrupo, noCanal: true, ok: noGrupo };
-  } catch (e) {
+  } catch (_) {
     return { noGrupo: false, noCanal: false, ok: false };
   }
 }
@@ -181,83 +114,63 @@ async function revogarAcesso(sock, jid, userJid) {
 }
 
 // ============================================================================
-// CENTRAL DE AVISOS — LISTA NATIVA (sem Flow ID) + FLOW OPCIONAL
+// CENTRAL DE AVISOS — LISTA (marcar produtos + escolher ação embaixo)
 // ============================================================================
 
-/**
- * Monta e envia a Central de Avisos no formato de Lista Nativa.
- */
-async function enviarAvisoEstoqueList(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
+async function enviarAvisoEstoque(sock, jid, userJid) {
+  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], selecionados: [] };
+  const selecionados = estado.selecionados || [];
 
   const rowsProdutos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => {
-    const marcado = estado.produtosAtivos.includes(p.id);
+    const marcado = selecionados.includes(p.id);
+    const ativo = estado.produtosAtivos.includes(p.id);
     return {
       id: `aviso_toggle_${p.id}`,
       title: `${marcado ? '✅' : '⬜'} ${p.nome}`,
-      description: `📦 Estoque: ${p.estoque} • R$ ${(p.preco / 100).toFixed(2).replace('.', ',')}`,
+      description: `${ativo ? '🔔 Ativo' : '🔕 Inativo'} • 📦 Estoque: ${p.estoque}`,
     };
   });
 
   const sections = [
     {
-      title: '📦 Produtos (toque para marcar/desmarcar)',
+      title: '1️⃣ Marque os produtos',
       rows: rowsProdutos,
     },
     {
-      title: '⚙️ Ação nos avisos',
+      title: '2️⃣ O que deseja com os marcados?',
       rows: [
         {
-          id: 'aviso_acao_ativar',
-          title: `${estado.acao === 'ativar' ? '✅' : '🔘'} Ativar avisos`,
-          description: 'Ativar notificações dos produtos marcados',
+          id: 'aviso_aplicar_ativar',
+          title: '🔔 Quero receber avisos (Ativar)',
+          description: 'Ativar notificações dos produtos marcados acima',
         },
         {
-          id: 'aviso_acao_desativar',
-          title: `${estado.acao === 'desativar' ? '✅' : '🔘'} Desativar avisos`,
-          description: 'Desativar notificações dos produtos marcados',
-        },
-        {
-          id: 'aviso_ativar_todos',
-          title: '🔔 Ativar Todos',
-          description: 'Marcar todos os produtos',
-        },
-        {
-          id: 'aviso_desativar_todos',
-          title: '🔕 Desativar Todos',
-          description: 'Desmarcar todos os produtos',
+          id: 'aviso_aplicar_desativar',
+          title: '🔕 Não quero receber (Desativar)',
+          description: 'Desativar notificações dos produtos marcados acima',
         },
       ],
     },
     {
-      title: '✅ Finalizar',
+      title: '3️⃣ Extras',
       rows: [
-        {
-          id: 'aviso_continuar',
-          title: '💾 Continuar / Salvar',
-          description: 'Salvar preferências de aviso',
-        },
-        {
-          id: 'menu_principal',
-          title: '🏠 Menu Principal',
-          description: 'Voltar ao menu inicial',
-        },
+        { id: 'aviso_ativar_todos', title: '✅ Marcar Todos', description: 'Marcar todos os produtos' },
+        { id: 'aviso_desativar_todos', title: '⬜ Desmarcar Todos', description: 'Limpar seleção' },
+        { id: 'menu_principal', title: '🏠 Menu Principal', description: 'Voltar ao início' },
       ],
     },
   ];
 
   const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
 
-  const body =
-    `📦 *CENTRAL DE AVISOS*\n\n` +
-    `Gerencie suas notificações de estoque.\n\n` +
-    `Ação atual: *${estado.acao === 'desativar' ? 'Desativar avisos' : 'Ativar avisos'}*\n` +
-    `Marcados: *${ativos.length}/${SEGURANCA_CONFIG.PRODUTOS_AVISO.length}*`;
-
   await sock.sendMessage(jid, {
     list: {
       title: 'Central de Avisos',
-      body,
+      body:
+        `📦 *CENTRAL DE AVISOS*\n\n` +
+        `Selecione os produtos na lista e depois escolha abaixo se deseja *receber* ou *não receber* avisos.\n\n` +
+        `Marcados agora: *${selecionados.length}*\n` +
+        `Ativos salvos: *${ativos.length}*`,
       footer: SEGURANCA_CONFIG.LOJA_NOME,
       buttonText: '🔔 Abrir Central de Avisos',
       sections,
@@ -265,129 +178,47 @@ async function enviarAvisoEstoqueList(sock, jid, userJid) {
   });
 }
 
-/**
- * Envia o Flow oficial (caso FLOW_AVISO_ID esteja configurado).
- */
-async function enviarAvisoEstoqueFlow(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-
-  const produtosPayload = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => ({
-    id: p.id,
-    title: p.nome,
-    description: `${p.estoque > 0 ? 'Em estoque' : 'Sem estoque'} • R$ ${(p.preco / 100).toFixed(2).replace('.', ',')}`,
-    selected: estado.produtosAtivos.includes(p.id),
-  }));
-
-  const flowParams = {
-    flow_message_version: '3',
-    flow_token: `aviso_${userJid}_${Date.now()}`,
-    flow_id: SEGURANCA_CONFIG.FLOW_AVISO_ID,
-    flow_cta: 'Central de Avisos',
-    flow_action: 'navigate',
-    flow_action_payload: {
-      screen: 'CENTRAL_AVISOS',
-      data: {
-        banner_url: SEGURANCA_CONFIG.FLOW_BANNER_URL,
-        loja_nome: SEGURANCA_CONFIG.LOJA_NOME,
-        produtos: produtosPayload,
-      },
-    },
-  };
-
-  await sock.sendMessage(jid, {
-    interactiveMessage: {
-      header: {
-        title: 'Central de Avisos',
-        subtitle: 'Flow · Central de Avisos',
-        hasMediaAttachment: false,
-      },
-      body: { text: `${SEGURANCA_CONFIG.LOJA_NOME}\nGerencie suas notificações de estoque` },
-      footer: { text: SEGURANCA_CONFIG.LOJA_NOME },
-      nativeFlowMessage: {
-        buttons: [
-          {
-            name: 'flow',
-            buttonParamsJson: JSON.stringify(flowParams),
-          },
-        ],
-        messageVersion: '1',
-      },
-    },
-  });
+async function toggleAvisoProduto(sock, jid, userJid, produtoId) {
+  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], selecionados: [] };
+  if (!Array.isArray(estado.selecionados)) estado.selecionados = [];
+  const idx = estado.selecionados.indexOf(produtoId);
+  if (idx >= 0) estado.selecionados.splice(idx, 1);
+  else estado.selecionados.push(produtoId);
+  avisosEstoqueEstado.set(userJid, estado);
+  await enviarAvisoEstoque(sock, jid, userJid);
 }
 
-/**
- * Decide entre Flow oficial (se tiver ID) e Lista nativa (padrão).
- */
-async function enviarAvisoEstoque(sock, jid, userJid) {
-  const temFlowId =
-    SEGURANCA_CONFIG.FLOW_AVISO_ID &&
-    String(SEGURANCA_CONFIG.FLOW_AVISO_ID).trim().length >= 5;
+async function aplicarAcaoSelecionados(sock, jid, userJid, ativar) {
+  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], selecionados: [] };
+  const selecionados = estado.selecionados || [];
 
-  if (temFlowId) {
-    try {
-      return await enviarAvisoEstoqueFlow(sock, jid, userJid);
-    } catch (e) {
-      console.warn('[FLOW6] Falha no Flow, usando lista nativa:', e.message);
-    }
+  if (selecionados.length === 0) {
+    return sock.sendMessage(jid, {
+      interactive: {
+        body: '⚠️ Marque pelo menos um produto na lista antes de escolher a ação.',
+        footer: SEGURANCA_CONFIG.LOJA_NOME,
+        nativeFlow: { buttons: [btnReply('🔔 Abrir Central de Avisos', 'menu_aviso_estoque')] },
+      },
+    });
   }
 
-  return enviarAvisoEstoqueList(sock, jid, userJid);
-}
+  if (ativar) {
+    const set = new Set(estado.produtosAtivos || []);
+    selecionados.forEach(id => set.add(id));
+    estado.produtosAtivos = Array.from(set);
+  } else {
+    estado.produtosAtivos = (estado.produtosAtivos || []).filter(id => !selecionados.includes(id));
+  }
 
-// ============================================================================
-// AÇÕES DA CENTRAL DE AVISOS
-// ============================================================================
-
-async function toggleAvisoProduto(sock, jid, userJid, produtoId) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  const idx = estado.produtosAtivos.indexOf(produtoId);
-  if (idx >= 0) estado.produtosAtivos.splice(idx, 1);
-  else estado.produtosAtivos.push(produtoId);
-
+  estado.selecionados = [];
   avisosEstoqueEstado.set(userJid, estado);
   salvarAvisosEstoque();
 
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
-
-async function ativarTodosAvisos(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  estado.produtosAtivos = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => p.id);
-  estado.acao = 'ativar';
-  avisosEstoqueEstado.set(userJid, estado);
-  salvarAvisosEstoque();
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
-
-async function desativarTodosAvisos(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  estado.produtosAtivos = [];
-  estado.acao = 'desativar';
-  avisosEstoqueEstado.set(userJid, estado);
-  salvarAvisosEstoque();
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
-
-async function definirAcaoAvisos(sock, jid, userJid, acao) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  estado.acao = acao === 'desativar' ? 'desativar' : 'ativar';
-  avisosEstoqueEstado.set(userJid, estado);
-  salvarAvisosEstoque();
-  await enviarAvisoEstoque(sock, jid, userJid);
-}
-
-async function salvarAvisos(sock, jid, userJid) {
-  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-  salvarAvisosEstoque();
-
-  const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p =>
-    estado.produtosAtivos.includes(p.id)
-  );
+  const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
 
   await sock.sendMessage(jid, {
     interactive: {
-      body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao || 'ativar'),
+      body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, ativar ? 'ativar' : 'desativar'),
       footer: SEGURANCA_CONFIG.LOJA_NOME,
       nativeFlow: {
         buttons: [
@@ -399,120 +230,67 @@ async function salvarAvisos(sock, jid, userJid) {
   });
 }
 
-// ============================================================================
-// PROCESSAR RESPOSTA DO WHATSAPP FLOW (quando configurado)
-// ============================================================================
+async function marcarTodosAvisos(sock, jid, userJid) {
+  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], selecionados: [] };
+  estado.selecionados = SEGURANCA_CONFIG.PRODUTOS_AVISO.map(p => p.id);
+  avisosEstoqueEstado.set(userJid, estado);
+  await enviarAvisoEstoque(sock, jid, userJid);
+}
+
+async function desmarcarTodosAvisos(sock, jid, userJid) {
+  const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], selecionados: [] };
+  estado.selecionados = [];
+  avisosEstoqueEstado.set(userJid, estado);
+  await enviarAvisoEstoque(sock, jid, userJid);
+}
 
 async function processarRespostaFlowAviso(sock, jid, userJid, flowPayload) {
   try {
     let payload = flowPayload;
-    if (typeof payload === 'string') {
-      try { payload = JSON.parse(payload); } catch (_) {}
-    }
+    if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (_) {} }
     if (payload?.response_json) {
-      try {
-        payload = typeof payload.response_json === 'string'
-          ? JSON.parse(payload.response_json)
-          : payload.response_json;
-      } catch (_) {}
+      try { payload = typeof payload.response_json === 'string' ? JSON.parse(payload.response_json) : payload.response_json; } catch (_) {}
     }
-
-    const produtosSel = Array.isArray(payload?.produtos)
-      ? payload.produtos
-      : Array.isArray(payload?.produtos_selecionados)
-      ? payload.produtos_selecionados
-      : [];
-
+    const produtosSel = Array.isArray(payload?.produtos) ? payload.produtos : Array.isArray(payload?.produtos_selecionados) ? payload.produtos_selecionados : [];
     const acao = String(payload?.acao || payload?.acao_avisos || 'ativar').toLowerCase();
-    const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [], acao: 'ativar' };
-
+    const estado = avisosEstoqueEstado.get(userJid) || { produtosAtivos: [] };
     if (acao === 'desativar') {
       estado.produtosAtivos = estado.produtosAtivos.filter(id => !produtosSel.includes(id));
-      estado.acao = 'desativar';
     } else {
       const set = new Set(estado.produtosAtivos);
-      for (const id of produtosSel) set.add(id);
+      produtosSel.forEach(id => set.add(id));
       estado.produtosAtivos = Array.from(set);
-      estado.acao = 'ativar';
     }
-
     avisosEstoqueEstado.set(userJid, estado);
     salvarAvisosEstoque();
-
-    const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p =>
-      estado.produtosAtivos.includes(p.id)
-    );
-
+    const ativos = SEGURANCA_CONFIG.PRODUTOS_AVISO.filter(p => estado.produtosAtivos.includes(p.id));
     await sock.sendMessage(jid, {
       interactive: {
-        body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, estado.acao),
+        body: SEGURANCA_CONFIG.MSG_AVISO_SALVO(ativos, acao),
         footer: SEGURANCA_CONFIG.LOJA_NOME,
-        nativeFlow: {
-          buttons: [
-            btnReply('📦 Editar Avisos', 'menu_aviso_estoque'),
-            btnReply('🏠 Menu Principal', 'menu_principal'),
-          ],
-        },
+        nativeFlow: { buttons: [btnReply('📦 Editar Avisos', 'menu_aviso_estoque'), btnReply('🏠 Menu Principal', 'menu_principal')] },
       },
     });
   } catch (e) {
-    console.error('[FLOW6] Erro ao processar resposta Flow:', e);
+    console.error('[FLOW6] Erro resposta Flow:', e);
   }
 }
-
-// ============================================================================
-// HANDLER PRINCIPAL DO FLUXO 6
-// ============================================================================
 
 async function processarFluxoSeguranca(sock, jid, userJid, buttonId, textoRecebido, usuario) {
   try {
-    if (buttonId === 'menu_aviso_estoque') {
-      return enviarAvisoEstoque(sock, jid, userJid);
-    }
-
-    if (buttonId && buttonId.startsWith('aviso_toggle_')) {
-      return toggleAvisoProduto(sock, jid, userJid, buttonId.replace('aviso_toggle_', ''));
-    }
-
-    if (buttonId === 'aviso_ativar_todos') {
-      return ativarTodosAvisos(sock, jid, userJid);
-    }
-
-    if (buttonId === 'aviso_desativar_todos') {
-      return desativarTodosAvisos(sock, jid, userJid);
-    }
-
-    if (buttonId === 'aviso_acao_ativar') {
-      return definirAcaoAvisos(sock, jid, userJid, 'ativar');
-    }
-
-    if (buttonId === 'aviso_acao_desativar') {
-      return definirAcaoAvisos(sock, jid, userJid, 'desativar');
-    }
-
-    if (buttonId === 'aviso_continuar') {
-      return salvarAvisos(sock, jid, userJid);
-    }
-
-    if (buttonId === 'menu_principal') {
-      return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
-    }
+    if (buttonId === 'menu_aviso_estoque') return enviarAvisoEstoque(sock, jid, userJid);
+    if (buttonId && buttonId.startsWith('aviso_toggle_')) return toggleAvisoProduto(sock, jid, userJid, buttonId.replace('aviso_toggle_', ''));
+    if (buttonId === 'aviso_aplicar_ativar') return aplicarAcaoSelecionados(sock, jid, userJid, true);
+    if (buttonId === 'aviso_aplicar_desativar') return aplicarAcaoSelecionados(sock, jid, userJid, false);
+    if (buttonId === 'aviso_ativar_todos') return marcarTodosAvisos(sock, jid, userJid);
+    if (buttonId === 'aviso_desativar_todos') return desmarcarTodosAvisos(sock, jid, userJid);
+    if (buttonId === 'menu_principal') return sock.sendMessage(jid, { text: '🏠 Voltando ao menu principal...' });
   } catch (error) {
     console.error('[FLOW6] Erro:', error);
-    try {
-      await sock.sendMessage(jid, {
-        text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.',
-      });
-    } catch (_) {}
   }
 }
 
-// Carrega avisos salvos ao iniciar
 carregarAvisosEstoque();
-
-// ============================================================================
-// EXPORTS
-// ============================================================================
 
 module.exports = {
   processarFluxoSeguranca,
@@ -522,15 +300,6 @@ module.exports = {
   verificarParticipacaoContinua,
   revogarAcesso,
   enviarAvisoEstoque,
-  enviarAvisoEstoqueList,
-  enviarAvisoEstoqueFlow,
-  toggleAvisoProduto,
-  ativarTodosAvisos,
-  desativarTodosAvisos,
-  definirAcaoAvisos,
-  salvarAvisos,
-  carregarAvisosEstoque,
-  salvarAvisosEstoque,
   SEGURANCA_CONFIG,
   rateLimitEstado,
   avisosEstoqueEstado,
