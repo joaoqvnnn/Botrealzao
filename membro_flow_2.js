@@ -1,798 +1,871 @@
-// membro_flow_2.js
+// painel_flow_2.js
 // ============================================================================
-// FLUXO 2 — ADICIONAR SALDO COM PIX AUTOMÁTICO
+// PAINEL 2 — PRODUTOS, ESTOQUE, DEEP LINKS, CARROSSEL E CANAL
 // ============================================================================
 
-const { delay } = require('@whiskeysockets/baileys');
-const QRCode = require('qrcode');
-const zlib = require('zlib');
+const { Markup } = require('telegraf');
 const fs = require('fs');
 const path = require('path');
-
 const adminStore = require('./admin_store');
 
-// Lazy require para evitar dependência circular com painel_flow_3 / painel_flow_4
-let _painel3 = null;
-let _painel4 = null;
-function getPainel3() {
-  if (!_painel3) { try { _painel3 = require('./painel_flow_3'); } catch (_) {} }
-  return _painel3;
-}
-function getPainel4() {
-  if (!_painel4) { try { _painel4 = require('./painel_flow_4'); } catch (_) {} }
-  return _painel4;
+// Lazy require (evita dependência circular)
+const _flowsCache = {};
+function getFlow(n) {
+  if (!(n in _flowsCache)) {
+    try { _flowsCache[n] = require(`./membro_flow_${n}`); }
+    catch (_) { _flowsCache[n] = null; }
+  }
+  return _flowsCache[n];
 }
 
 const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info_baileys';
-const PENDENTES_FILE = path.join(AUTH_FOLDER, 'pagamentos_pendentes.json');
+const PRODUTOS_FILE = path.join(AUTH_FOLDER, 'produtos.json');
+const CARDS_FILE    = path.join(AUTH_FOLDER, 'categorias_deeplink.json');
+
+const estadosAdminP2 = new Map();
+const cacheP2 = new Map();
+
+let H = null;
 
 // ============================================================================
-// CONFIGURAÇÕES PADRÃO (sobrescritas pelo admin_store / painel3 / painel4)
+// HELPERS
 // ============================================================================
 
-const PIX_CONFIG = {
-  VALORES_MENU: [500, 1000, 800, 2000],
-  VALOR_MINIMO: 500,
-  VALOR_MAXIMO: 50000,
-
-  PIX_KEY: process.env.PIX_KEY || 'pix@doguinhastore.com',
-  PIX_NOME: 'DOGUINHA STORE',
-  PIX_CIDADE: 'SAO PAULO',
-
-  EXPIRACAO_MINUTOS: 2,
-  DELAY_GERACAO_MS: 1200,
-
-  MSG_MENU_PIX:
-    `💸 *MENU DE OPÇÕES DE PIX* 💸\n\n` +
-    `Escolha um dos valores disponíveis para recarregar sua conta ou selecione "Digite outro valor" para inserir um valor personalizado.`,
-
-  MSG_GERANDO_PAGAMENTO:
-    `⏳ *Gerando pagamento...*\n\nAguarde um momento enquanto criamos seu PIX.`,
-
-  MSG_PAGAMENTO_GERADO:
-    `✅ *Pagamento gerado com sucesso!*`,
-
-  MSG_PAGAMENTO_PENDENTE: (id, valor) =>
-    `⚠️ *PAGAMENTO PENDENTE!*\n\n` +
-    `Desculpe, você já possui um pagamento em aberto.\n` +
-    `Pague a cobrança anterior ou aguarde o vencimento para gerar um novo pagamento.\n\n` +
-    `🆔 *ID:* ${id}\n` +
-    `💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}`,
-
-  MSG_PIX_INFO: (id, valor, vencimento, expiracaoMin) =>
-    `💰 *ADICIONAR SALDO COM PIX AUTOMÁTICO* 💠\n\n` +
-    `⚠️ Você está prestes a adicionar saldo ao bot!\n\n` +
-    `Escaneie o QR Code acima ou utilize o código PIX enviado abaixo.\n\n` +
-    `O PIX expira em ${expiracaoMin} minutos.\n\n` +
-    `O saldo será creditado automaticamente após a confirmação do pagamento.\n\n` +
-    `⚠️ *ADICIONE APENAS O QUE FOR USAR!*\n` +
-    `Não realizamos reembolsos.\n\n` +
-    `━━━━━━━━❪❃❫━━━━━━━━\n` +
-    `🆔 *ID da Compra:* ${id}\n` +
-    `💰 *Valor:* R$ ${(valor / 100).toFixed(2).replace('.', ',')}\n` +
-    `📅 *Vencimento:* ${vencimento}\n` +
-    `━━━━━━━━❪❃❫━━━━━━━━\n\n` +
-    `🔑 *O código PIX foi enviado abaixo para facilitar o pagamento!*`,
-
-  MSG_CODIGO_PRONTO:
-    `📋 *Seu código de pagamento está pronto.*\n\nClique abaixo para copiar.`,
-
-  MSG_DIGITAR_VALOR: (min, max) =>
-    `💰 *ADICIONAR SALDO*\n\n` +
-    `Qual valor deseja recarregar?\n\n` +
-    `Informe um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.\n\n` +
-    `Digite o valor desejado abaixo.\n\n` +
-    `⏳ Aguardando sua resposta...`,
-
-  MSG_VALOR_INVALIDO: (min, max) =>
-    `⚠️ *Valor inválido.*\n\n` +
-    `Digite um valor entre R$ ${(min / 100).toFixed(2).replace('.', ',')} e R$ ${(max / 100).toFixed(2).replace('.', ',')}.`,
-
-  MSG_CANCELADO:
-    `❌ *Operação cancelada com sucesso.*\n\nNada foi descontado do seu saldo.`,
-
-  PALAVRAS_CANCELAR: ['cancelar', 'cancel', 'sair', 'voltar'],
-
-  BOTAO_DIGITAR_OUTRO: '✏️ Digitar outro valor',
-  BOTAO_MENU_PRINCIPAL: '🏠 Menu Principal',
-  BOTAO_MENU_PIX: '💸 Menu PIX',
-  BOTAO_COPIAR_PIX: '📋 Copiar código',
-  BOTAO_CANCELAR: '❌ Cancelar',
-};
-
-// ============================================================================
-// ESTADO / PERSISTÊNCIA
-// ============================================================================
-
-const pagamentosPendentes = new Map();
-const estadosUsuario = new Map();
-
-function carregarPendentes() {
-  try {
-    if (fs.existsSync(PENDENTES_FILE)) {
-      const data = JSON.parse(fs.readFileSync(PENDENTES_FILE, 'utf8'));
-      const agora = Date.now();
-      for (const [k, v] of Object.entries(data || {})) {
-        if (v && v.expiraEm && v.expiraEm > agora) pagamentosPendentes.set(k, v);
-      }
-    }
-  } catch (e) {
-    console.warn('[FLOW2] Erro ao carregar pagamentos_pendentes.json:', e.message);
-  }
+function money(c) { return `R$ ${((Number(c) || 0) / 100).toFixed(2).replace('.', ',')}`; }
+function sock() { return H?.getSock?.() || null; }
+function usuariosMap() { return H?.getUsuarios?.() || new Map(); }
+function isAdmin(ctx) {
+  const id = String(ctx.from?.id || '');
+  return adminStore.isAdminTelegram(id) || (H?.OWNER_TELEGRAM_ID && id === String(H.OWNER_TELEGRAM_ID));
 }
 
-function salvarPendentes() {
-  try {
-    const dir = path.dirname(PENDENTES_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const obj = {};
-    for (const [k, v] of pagamentosPendentes.entries()) obj[k] = v;
-    fs.writeFileSync(PENDENTES_FILE, JSON.stringify(obj, null, 2));
-  } catch (e) {
-    console.warn('[FLOW2] Erro ao salvar pagamentos_pendentes.json:', e.message);
-  }
+function slugify(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 30) || `prod_${Date.now()}`;
 }
 
-carregarPendentes();
-
-// ============================================================================
-// LEITURA DINÂMICA DO ADMIN_STORE + PAINEL 4
-// ============================================================================
-
-function getPixRuntime() {
-  const cfg = adminStore.getConfig();
-  const p = cfg?.pix || {};
-  return {
-    chave: p.chave || PIX_CONFIG.PIX_KEY,
-    nome: p.nome || PIX_CONFIG.PIX_NOME,
-    cidade: p.cidade || PIX_CONFIG.PIX_CIDADE,
-    valoresMenu: Array.isArray(p.valoresMenu) && p.valoresMenu.length
-      ? p.valoresMenu
-      : PIX_CONFIG.VALORES_MENU,
-    valorMinimo: typeof p.valorMinimo === 'number' ? p.valorMinimo : PIX_CONFIG.VALOR_MINIMO,
-    valorMaximo: typeof p.valorMaximo === 'number' ? p.valorMaximo : PIX_CONFIG.VALOR_MAXIMO,
-    expiracaoMinutos: typeof p.expiracaoMinutos === 'number' ? p.expiracaoMinutos : PIX_CONFIG.EXPIRACAO_MINUTOS,
-  };
-}
-
-function getMsg(key, fallback) {
-  const p4 = getPainel4();
-  if (p4?.getMsg) {
-    const m = p4.getMsg(key);
-    if (m) return m;
-  }
-  return typeof fallback === 'function' ? fallback() : (fallback || '');
-}
-
-function getLabel(id, fallback) {
-  const p4 = getPainel4();
-  if (p4?.obterLabelBotao) {
-    const l = p4.obterLabelBotao(id, fallback);
-    if (l) return l;
-  }
+function lerJson(file, fallback) {
+  try { if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (e) { console.warn(`[P2] Erro lendo ${path.basename(file)}:`, e.message); }
   return fallback;
 }
 
-function renderTemplate(tpl, vars) {
-  const p4 = getPainel4();
-  if (p4?.render) return p4.render(tpl, vars);
-  return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) =>
-    vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m
-  );
+function salvarJson(file, obj) {
+  try {
+    const dir = path.dirname(file);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(obj, null, 2));
+  } catch (e) { console.warn(`[P2] Erro salvando ${path.basename(file)}:`, e.message); }
 }
 
 // ============================================================================
-// BANNER PNG ESCURO LIMPO (evita quadrado verde + mantém botão embaixo)
+// PRODUTOS
 // ============================================================================
 
-function crc32(buf) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
-  }
-  return (c ^ 0xFFFFFFFF) >>> 0;
+function obterProdutosBase() {
+  const salvos = lerJson(PRODUTOS_FILE, null);
+  if (Array.isArray(salvos) && salvos.length) return salvos;
+
+  const f3 = getFlow(3);
+  const base = f3?.PREMIUM_CONFIG?.PRODUTOS || [];
+  return base.map(p => ({
+    id: p.id,
+    nome: p.nome,
+    descricao: p.descricao || '',
+    preco: p.preco || 0,
+    estoque: p.estoque || 0,
+    link: p.link || '',
+    imagem: p.imagem || '',
+  }));
 }
 
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const t = Buffer.from(type, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-  return Buffer.concat([len, t, data, crc]);
+function salvarProdutosLista(lista) {
+  salvarJson(PRODUTOS_FILE, lista);
 }
 
-/**
- * Gera um PNG escuro 600x140 com borda e ícone de clipboard estilizado.
- * Exportado para uso do membro_flow_5 também.
- */
-function gerarBannerPng() {
-  const w = 600, h = 140;
-  const raw = Buffer.alloc((w * 4 + 1) * h);
+function obterProdutos() { return obterProdutosBase(); }
 
-  for (let y = 0; y < h; y++) {
-    const row = y * (w * 4 + 1);
-    raw[row] = 0;
-    for (let x = 0; x < w; x++) {
-      const i = row + 1 + x * 4;
-      let r = 11, g = 20, b = 26;
-      if (y < 4 || y > h - 5 || x < 4 || x > w - 5) {
-        r = 0; g = 168; b = 132;
-      }
-      raw[i] = r; raw[i + 1] = g; raw[i + 2] = b; raw[i + 3] = 255;
-    }
-  }
+function getProduto(id) {
+  return obterProdutos().find(p => p.id === id) || null;
+}
 
-  // Ícone de clipboard (esquerda)
-  for (let y = 34; y <= 106; y++) {
-    for (let x = 36; x <= 100; x++) {
-      const borda = (x <= 39 || x >= 97 || y <= 37 || y >= 103);
-      const clipe = (x >= 54 && x <= 82 && y >= 28 && y <= 38);
-      const linha = (x >= 48 && x <= 88 && y >= 56 && y <= 60) ||
-                    (x >= 48 && x <= 78 && y >= 72 && y <= 76);
-      if (borda || clipe || linha) {
-        const i = (y * (w * 4 + 1)) + 1 + x * 4;
-        raw[i] = 83; raw[i + 1] = 189; raw[i + 2] = 235; raw[i + 3] = 255;
-      }
-    }
-  }
+function atualizarProduto(id, patch) {
+  const lista = obterProdutos();
+  const idx = lista.findIndex(p => p.id === id);
+  if (idx < 0) return null;
+  lista[idx] = { ...lista[idx], ...patch };
+  salvarProdutosLista(lista);
+  return lista[idx];
+}
 
-  // Faixa lateral azul
-  for (let y = 46; y <= 94; y++) {
-    for (let x = 124; x <= 128; x++) {
-      const i = (y * (w * 4 + 1)) + 1 + x * 4;
-      raw[i] = 83; raw[i + 1] = 189; raw[i + 2] = 235; raw[i + 3] = 255;
-    }
-  }
+function removerProduto(id) {
+  const lista = obterProdutos().filter(p => p.id !== id);
+  salvarProdutosLista(lista);
+  return lista;
+}
 
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0);
-  ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+function aplicarProdutosNoFlow3() {
+  const lista = obterProdutos();
+  const f3 = getFlow(3);
+  if (!f3?.PREMIUM_CONFIG) return;
+  f3.PREMIUM_CONFIG.PRODUTOS = lista.map(p => ({
+    id: p.id,
+    nome: p.nome,
+    descricao: p.descricao || '',
+    preco: Number(p.preco) || 0,
+    estoque: Number(p.estoque) || 0,
+    link: p.link || '',
+    imagem: p.imagem || '',
+  }));
+}
 
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([
-    sig,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', zlib.deflateSync(raw)),
-    pngChunk('IEND', Buffer.alloc(0)),
+// ============================================================================
+// CARDS / DEEP LINKS
+// ============================================================================
+
+function obterCards() {
+  const obj = lerJson(CARDS_FILE, {});
+  if (typeof obj !== 'object' || Array.isArray(obj)) return {};
+  return obj;
+}
+
+function salvarCards(obj) { salvarJson(CARDS_FILE, obj); }
+
+function listarCards(produtoId) {
+  const all = obterCards();
+  return Array.isArray(all[produtoId]) ? all[produtoId] : [];
+}
+
+function adicionarCard(produtoId, card) {
+  const all = obterCards();
+  if (!Array.isArray(all[produtoId])) all[produtoId] = [];
+  all[produtoId].push(card);
+  salvarCards(all);
+}
+
+function removerCard(produtoId, idx) {
+  const all = obterCards();
+  if (!Array.isArray(all[produtoId])) return;
+  all[produtoId].splice(idx, 1);
+  salvarCards(all);
+}
+
+// ============================================================================
+// MENUS
+// ============================================================================
+
+function menuP2() {
+  const prods = obterProdutos();
+  const texto =
+    `📦 *PAINEL 2 — PRODUTOS & DEEP LINKS*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `Produtos cadastrados: *${prods.length}*\n\n` +
+    `Edite preços, estoque, links e imagens. Cada produto vira uma categoria de deep links/carrossel.`;
+
+  const linhas = [];
+  prods.slice(0, 8).forEach((p, idx) => {
+    linhas.push([
+      Markup.button.callback(`📦 ${p.nome} • ${money(p.preco)} • Est: ${p.estoque}`, `p2:prod:${idx}`),
+    ]);
+  });
+  if (prods.length > 8) linhas.push([Markup.button.callback('➡️ Ver todos os produtos', 'p2:prods:1')]);
+
+  linhas.push([
+    Markup.button.callback('➕ Novo produto', 'p2:novo'),
+    Markup.button.callback('🧹 Zerar estoque', 'p2:stock_zero'),
   ]);
+  linhas.push([
+    Markup.button.callback('🎠 Carrossel / Deep Link', 'p2:carrossel'),
+    Markup.button.callback('📢 Canal Abastecimento', 'p2:canal'),
+  ]);
+  linhas.push([Markup.button.callback('⬅️ Menu Admin', 'admin:home')]);
+
+  return { texto, kb: Markup.inlineKeyboard(linhas) };
 }
 
-// Cache do banner (gerado uma vez)
-let _pixBannerCache = null;
-function getPixBanner() {
-  if (!_pixBannerCache) _pixBannerCache = gerarBannerPng();
-  return _pixBannerCache;
-}
+function listarProdutosPaginado(pagina = 0) {
+  const prods = obterProdutos();
+  const POR = 10;
+  const total = prods.length;
+  const totalPags = Math.max(1, Math.ceil(total / POR));
+  const p = Math.min(Math.max(0, pagina), totalPags - 1);
+  const fatia = prods.slice(p * POR, p * POR + POR);
 
-// ============================================================================
-// UTILITÁRIOS PIX
-// ============================================================================
+  const linhas = fatia.map((prod, i) => {
+    const idx = p * POR + i;
+    return [Markup.button.callback(`📦 ${prod.nome} • ${money(prod.preco)} • Est: ${prod.estoque}`, `p2:prod:${idx}`)];
+  });
 
-function gerarIdPagamento() {
-  return Math.floor(100000000000 + Math.random() * 900000000000).toString();
-}
+  const nav = [];
+  if (p > 0) nav.push(Markup.button.callback('⬅️ Anterior', `p2:prods:${p - 1}`));
+  if (p < totalPags - 1) nav.push(Markup.button.callback('Próxima ➡️', `p2:prods:${p + 1}`));
+  if (nav.length) linhas.push(nav);
 
-function formatarValor(centavos) {
-  return `R$ ${(Number(centavos) / 100).toFixed(2).replace('.', ',')}`;
-}
+  linhas.push([Markup.button.callback('⬅️ Voltar ao Painel 2', 'p2:home')]);
 
-function valorNumerico(centavos) {
-  return (Number(centavos) / 100).toFixed(2).replace('.', ',');
-}
-
-function limparAscii(str) {
-  return String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^A-Za-z0-9@._\- ]/g, '')
-    .trim();
-}
-
-function crc16CCITT(str) {
-  let crc = 0xFFFF;
-  for (let i = 0; i < str.length; i++) {
-    crc ^= str.charCodeAt(i) << 8;
-    for (let j = 0; j < 8; j++) {
-      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
-    }
-  }
-  return crc & 0xFFFF;
-}
-
-function gerarPixCode({ chave, nome, cidade, valor, txid }) {
-  const emv = (id, value) => {
-    const v = String(value);
-    return id + String(v.length).padStart(2, '0') + v;
-  };
-  const chaveLimpa = limparAscii(chave);
-  const nomeLimpo = limparAscii(nome).toUpperCase().substring(0, 25);
-  const cidadeLimpa = limparAscii(cidade).toUpperCase().substring(0, 15);
-  const txidLimpo = (txid || '***').replace(/[^A-Za-z0-9]/g, '').substring(0, 25) || '***';
-
-  const gui = emv('00', 'BR.GOV.BCB.PIX');
-  const pixKey = emv('01', chaveLimpa);
-  const merchantAccount = emv('26', gui + pixKey);
-  const additionalData = emv('62', emv('05', txidLimpo));
-
-  let payload = '';
-  payload += emv('00', '01');
-  payload += merchantAccount;
-  payload += emv('52', '0000');
-  payload += emv('53', '986');
-  if (valor > 0) payload += emv('54', (valor / 100).toFixed(2));
-  payload += emv('58', 'BR');
-  payload += emv('59', nomeLimpo);
-  payload += emv('60', cidadeLimpa);
-  payload += additionalData;
-  payload += '6304';
-
-  const crc = crc16CCITT(payload).toString(16).toUpperCase().padStart(4, '0');
-  return payload + crc;
-}
-
-function verificarPagamentoPendente(userJid) {
-  const pendente = pagamentosPendentes.get(userJid);
-  if (!pendente) return null;
-  if (Date.now() > pendente.expiraEm) {
-    pagamentosPendentes.delete(userJid);
-    salvarPendentes();
-    return null;
-  }
-  return pendente;
-}
-
-function parseValor(texto) {
-  if (!texto) return null;
-  const limpo = String(texto)
-    .replace(/R\$/gi, '')
-    .replace(/\s/g, '')
-    .replace(',', '.')
-    .trim();
-  const numero = parseFloat(limpo);
-  if (isNaN(numero) || numero <= 0) return null;
-  return Math.round(numero * 100);
-}
-
-// ============================================================================
-// BOTÕES COMPATÍVEIS COM iOS + LABELS DINÂMICOS
-// ============================================================================
-
-function btnReply(text, id) {
-  const label = getLabel(id, text);
-  const params = JSON.stringify({ display_text: label, id });
   return {
-    type: 'quick_reply',
-    name: 'quick_reply',
-    text: label,
-    id,
-    buttonParamsJson: params,
-    paramsJson: params,
+    texto: `📦 *PRODUTOS* (${total})\nPágina ${p + 1}/${totalPags}\n\nToque em um produto para editar.`,
+    kb: Markup.inlineKeyboard(linhas),
   };
 }
 
-function btnCopy(text, code) {
-  const label = getLabel('btn_copiar_pix', text);
-  const params = JSON.stringify({ display_text: label, copy_code: code });
+function cardProduto(produtoId) {
+  const p = getProduto(produtoId);
+  if (!p) return { texto: 'Produto não encontrado.', kb: Markup.inlineKeyboard([[Markup.button.callback('⬅️ Painel 2', 'p2:home')]]) };
+
+  const cardsCount = listarCards(produtoId).length;
+  const texto =
+    `📦 *PRODUTO:* ${p.nome}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `🆔 ID: \`${p.id}\`\n` +
+    `💰 Preço: *${money(p.preco)}*\n` +
+    `📦 Estoque: *${p.estoque}*\n` +
+    `🔗 Link: ${p.link ? p.link : '(não definido)'}\n` +
+    `🖼️ Imagem: ${p.imagem ? 'definida' : '(sem imagem)'}\n` +
+    `📝 Descrição: ${p.descricao || '(vazia)'}\n\n` +
+    `🎠 Cartões de Deep Link: *${cardsCount}*`;
+
+  const kb = Markup.inlineKeyboard([
+    [Markup.button.callback('✏️ Nome', `p2:edit:nome:${p.id}`), Markup.button.callback('💰 Preço', `p2:edit:preco:${p.id}`)],
+    [Markup.button.callback('📦 Estoque', `p2:edit:estoque:${p.id}`), Markup.button.callback('🔗 Link', `p2:edit:link:${p.id}`)],
+    [Markup.button.callback('🖼️ Imagem', `p2:edit:imagem:${p.id}`), Markup.button.callback('📝 Descrição', `p2:edit:desc:${p.id}`)],
+    [Markup.button.callback('🎠 Cartões de Deep Link', `p2:cards:${p.id}:0`)],
+    [Markup.button.callback('🗑️ Remover produto', `p2:del:${p.id}`)],
+    [Markup.button.callback('⬅️ Produtos', 'p2:prods:0'), Markup.button.callback('🏠 Painel 2', 'p2:home')],
+  ]);
+
+  return { texto, kb };
+}
+
+function telaNovoProduto() {
   return {
-    type: 'cta_copy',
-    name: 'cta_copy',
-    text: label,
-    code,
-    copy_code: code,
-    buttonParamsJson: params,
-    paramsJson: params,
+    texto:
+      `➕ *NOVO PRODUTO*\n\n` +
+      `Envie no formato:\n` +
+      `\`Nome | Preço | Estoque | Link | Imagem | Descrição\`\n\n` +
+      `Exemplo:\n` +
+      `\`Google Play | 15,00 | 20 | https://wa.me/... | https://i.imgur.com/abc.png | Conta Google Play\`\n\n` +
+      `• Preço pode ser 15 ou 15,50\n` +
+      `• Link, Imagem e Descrição são opcionais (use \`-\` para pular)`,
+    kb: Markup.inlineKeyboard([[Markup.button.callback('❌ Cancelar', 'p2:home')]]),
   };
 }
 
 // ============================================================================
-// ENVIO DE MENSAGENS
+// CARROSSEL
 // ============================================================================
 
-async function enviarMenuPix(sock, jid) {
-  const pix = getPixRuntime();
-  const msgMenu = getMsg('f2_menu_pix', PIX_CONFIG.MSG_MENU_PIX);
+function telaCarrossel() {
+  const prods = obterProdutos();
+  const texto =
+    `🎠 *CARROSSEL / DEEP LINK*\n\n` +
+    `Escolha uma categoria (produto) para gerenciar os cartões de imagem + botão.`;
 
-  const botoes = pix.valoresMenu.map(valor =>
-    btnReply(formatarValor(valor), `pix_valor_${valor}`)
-  );
-  botoes.push(btnReply(PIX_CONFIG.BOTAO_DIGITAR_OUTRO, 'pix_digitar_valor'));
-  botoes.push(btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'));
+  const linhas = prods.map(p => [Markup.button.callback(`📦 ${p.nome}`, `p2:cards:${p.id}:0`)]);
+  linhas.push([Markup.button.callback('📤 Enviar imagem + botão avulso', 'p2:send_single')]);
+  linhas.push([Markup.button.callback('⬅️ Painel 2', 'p2:home')]);
 
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: msgMenu,
-      footer: pix.nome || PIX_CONFIG.PIX_NOME,
-      nativeFlow: { buttons: botoes },
-    },
-  });
+  return { texto, kb: Markup.inlineKeyboard(linhas) };
 }
 
-async function enviarPagamentoPendente(sock, jid, pendente) {
-  const pix = getPixRuntime();
-  const tpl = getMsg('f2_pendente', null);
-  const texto = tpl
-    ? renderTemplate(tpl, { id: pendente.id, valor: valorNumerico(pendente.valor) })
-    : PIX_CONFIG.MSG_PAGAMENTO_PENDENTE(pendente.id, pendente.valor);
+function telaCardsCategoria(produtoId, pagina = 0) {
+  const prod = getProduto(produtoId);
+  const cards = listarCards(produtoId);
+  const POR = 6;
+  const total = cards.length;
+  const totalPags = Math.max(1, Math.ceil(total / POR));
+  const p = Math.min(Math.max(0, pagina), totalPags - 1);
+  const fatia = cards.slice(p * POR, p * POR + POR);
 
-  await sock.sendMessage(jid, {
-    interactive: {
-      header: {
-        image: getPixBanner(),
-        mimetype: 'image/png',
-        hasMediaAttachment: true,
-      },
-      body: texto,
-      footer: pix.nome || PIX_CONFIG.PIX_NOME,
-      nativeFlow: {
-        buttons: [
-          btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pendente.pixCode),
-          btnReply(PIX_CONFIG.BOTAO_MENU_PIX, 'menu_pix'),
-          btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal'),
-        ],
-        copyButtonFormat: 'wrapped',
-      },
-    },
+  const texto =
+    `🎠 *CARTÕES DE DEEP LINK*\n` +
+    `📦 Categoria: *${prod?.nome || produtoId}*\n\n` +
+    `Cartões: *${total}*\n\n` +
+    `Cada cartão tem: imagem + título + descrição + link.`;
+
+  const linhas = [];
+  fatia.forEach((c, i) => {
+    const idx = p * POR + i;
+    linhas.push([
+      Markup.button.callback(`🖼️ ${String(c.titulo || 'Card').slice(0, 28)} → ${String(c.link || '').slice(0, 30)}`, `p2:card:${produtoId}:${idx}`),
+    ]);
   });
+
+  const nav = [];
+  if (p > 0) nav.push(Markup.button.callback('⬅️ Anterior', `p2:cards:${produtoId}:${p - 1}`));
+  if (p < totalPags - 1) nav.push(Markup.button.callback('Próxima ➡️', `p2:cards:${produtoId}:${p + 1}`));
+  if (nav.length) linhas.push(nav);
+
+  linhas.push([Markup.button.callback('➕ Novo cartão', `p2:card_new:${produtoId}`)]);
+  linhas.push([Markup.button.callback('📤 Enviar para todos', `p2:send_cards:${produtoId}`)]);
+  linhas.push([Markup.button.callback('⬅️ Carrossel', 'p2:carrossel')]);
+
+  return { texto, kb: Markup.inlineKeyboard(linhas) };
 }
 
-async function gerarEEnviarPix(sock, jid, userJid, valor) {
-  const pix = getPixRuntime();
-  const msgGerando = getMsg('f2_gerando', PIX_CONFIG.MSG_GERANDO_PAGAMENTO);
-  const msgGerado = getMsg('f2_gerado', PIX_CONFIG.MSG_PAGAMENTO_GERADO);
+// ============================================================================
+// ENVIO DE CARD
+// ============================================================================
 
-  const msgGerandoResp = await sock.sendMessage(jid, { text: msgGerando });
-  await delay(PIX_CONFIG.DELAY_GERACAO_MS);
-
-  const idPagamento = gerarIdPagamento();
-  const pixCode = gerarPixCode({
-    chave: pix.chave,
-    nome: pix.nome,
-    cidade: pix.cidade,
-    valor,
-    txid: idPagamento,
+async function enviarCardWhats(sock, jid, card) {
+  const params = JSON.stringify({
+    display_text: card.botaoTexto || '🔗 Abrir',
+    url: card.link,
+    merchant_url: card.link,
   });
 
-  try {
+  if (card.imagem) {
     await sock.sendMessage(jid, {
-      text: msgGerado,
-      edit: msgGerandoResp.key,
-    });
-  } catch (_) {}
-
-  const agora = new Date();
-  const expMin = pix.expiracaoMinutos || 2;
-  const vencimento = new Date(agora.getTime() + expMin * 60000);
-  const dataVenc = vencimento.toLocaleDateString('pt-BR');
-  const horaVenc = vencimento.toLocaleTimeString('pt-BR', { hour12: false });
-  const vencimentoStr = `${dataVenc}, às ${horaVenc}`;
-
-  let qrBuffer = null;
-  try {
-    qrBuffer = await QRCode.toBuffer(pixCode, {
-      type: 'png',
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: 'M',
-    });
-  } catch (_) {}
-
-  const tplInfo = getMsg('f2_pix_info', null);
-  const textoPix = tplInfo
-    ? renderTemplate(tplInfo, {
-        id: idPagamento,
-        valor: valorNumerico(valor),
-        vencimento: vencimentoStr,
-        expiracao: expMin,
-      })
-    : PIX_CONFIG.MSG_PIX_INFO(idPagamento, valor, vencimentoStr, expMin);
-
-  if (qrBuffer) {
-    await sock.sendMessage(jid, {
-      image: qrBuffer,
-      caption: textoPix,
-      mimetype: 'image/png',
+      image: { url: card.imagem },
+      caption: `${card.titulo ? `*${card.titulo}*\n\n` : ''}${card.descricao || ''}`.trim(),
+      mimetype: 'image/jpeg',
+      footer: adminStore.getConfig()?.loja?.nome || 'DOGUINHA STORE',
+      templateButtons: [
+        { index: 1, nativeFlowInfo: { name: 'cta_url', paramsJson: params } },
+      ],
     });
   } else {
-    await sock.sendMessage(jid, { text: textoPix });
-  }
-
-  // Botão Copiar código embaixo (banner escuro + wrapped)
-  const msgCodigo = getMsg('f2_codigo_pronto', PIX_CONFIG.MSG_CODIGO_PRONTO);
-  await sock.sendMessage(jid, {
-    interactive: {
-      header: {
-        image: getPixBanner(),
-        mimetype: 'image/png',
-        hasMediaAttachment: true,
+    await sock.sendMessage(jid, {
+      interactive: {
+        body: `${card.titulo ? `*${card.titulo}*\n\n` : ''}${card.descricao || ''}`.trim(),
+        footer: adminStore.getConfig()?.loja?.nome || 'DOGUINHA STORE',
+        nativeFlow: {
+          buttons: [{
+            type: 'cta_url',
+            name: 'cta_url',
+            text: card.botaoTexto || '🔗 Abrir',
+            url: card.link,
+            buttonParamsJson: params,
+            paramsJson: params,
+          }],
+        },
       },
-      body: msgCodigo,
-      footer: pix.nome || PIX_CONFIG.PIX_NOME,
-      nativeFlow: {
-        buttons: [btnCopy(PIX_CONFIG.BOTAO_COPIAR_PIX, pixCode)],
-        copyButtonFormat: 'wrapped',
-      },
-    },
-  });
-
-  const pagamento = {
-    id: idPagamento,
-    valor,
-    pixCode,
-    expiraEm: vencimento.getTime(),
-    criadoEm: agora.getTime(),
-  };
-  pagamentosPendentes.set(userJid, pagamento);
-  salvarPendentes();
-
-  setTimeout(() => {
-    const atual = pagamentosPendentes.get(userJid);
-    if (atual && atual.id === idPagamento) {
-      pagamentosPendentes.delete(userJid);
-      salvarPendentes();
-    }
-  }, expMin * 60000 + 5000);
-
-  return pagamento;
-}
-
-async function enviarPedirValor(sock, jid) {
-  const pix = getPixRuntime();
-  const msg = getMsg('f2_digitar_valor', null);
-  const texto = msg
-    ? renderTemplate(msg, {
-        min: valorNumerico(pix.valorMinimo),
-        max: valorNumerico(pix.valorMaximo),
-      })
-    : PIX_CONFIG.MSG_DIGITAR_VALOR(pix.valorMinimo, pix.valorMaximo);
-
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: texto,
-      footer: pix.nome || PIX_CONFIG.PIX_NOME,
-      nativeFlow: {
-        buttons: [btnReply(PIX_CONFIG.BOTAO_CANCELAR, 'pix_cancelar')],
-      },
-    },
-  });
-}
-
-async function enviarCancelado(sock, jid) {
-  const pix = getPixRuntime();
-  const msg = getMsg('f2_cancelado', PIX_CONFIG.MSG_CANCELADO);
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: msg,
-      footer: pix.nome || PIX_CONFIG.PIX_NOME,
-      nativeFlow: {
-        buttons: [btnReply(PIX_CONFIG.BOTAO_MENU_PRINCIPAL, 'menu_principal')],
-      },
-    },
-  });
-}
-
-// ============================================================================
-// CONFIRMAÇÃO DE PAGAMENTO
-// ============================================================================
-
-async function confirmarPagamentoPix(sock, userJid, idOuUser, usuarioObj = null) {
-  try {
-    const pendente = pagamentosPendentes.get(userJid);
-    if (!pendente) return { ok: false, erro: 'Nenhum pagamento pendente para este usuário.' };
-
-    const id = pendente.id;
-    const valor = pendente.valor;
-
-    pagamentosPendentes.delete(userJid);
-    salvarPendentes();
-
-    let usuario = usuarioObj;
-    if (!usuario) {
-      const usuarios = global.__USUARIOS_MAP__;
-      if (usuarios && usuarios.has(userJid)) usuario = usuarios.get(userJid);
-    }
-    if (!usuario) return { ok: false, erro: 'Usuário não encontrado para creditar.' };
-
-    const saldoAnterior = Number(usuario.saldo || 0);
-    usuario.saldo = saldoAnterior + valor;
-
-    try { adminStore.registrarPix(valor); } catch (_) {}
-
-    // Bônus de depósito
-    let bonusAplicado = 0;
-    try {
-      const p3 = getPainel3();
-      const bonus = p3?.calcularBonusDeposito?.(valor) || 0;
-      if (bonus > 0) {
-        usuario.bonus = (usuario.bonus || 0) + bonus;
-        bonusAplicado = bonus;
-      }
-    } catch (_) {}
-
-    // Comissão de afiliado
-    let comissaoAplicada = 0;
-    try {
-      const p3 = getPainel3();
-      const comissao = p3?.calcularComissaoAfiliado?.(valor) || 0;
-      if (comissao > 0 && usuario.indicador) {
-        const indKey = String(usuario.indicador);
-        const usuarios = global.__USUARIOS_MAP__;
-        if (usuarios && typeof usuarios.entries === 'function') {
-          for (const [k, u] of usuarios.entries()) {
-            const num = String(u.numero || '');
-            const ids = u.identidades ? Array.from(u.identidades).join(',') : '';
-            if (k.includes(indKey) || num.includes(indKey) || ids.includes(indKey)) {
-              u.comissoes = (u.comissoes || 0) + comissao;
-              comissaoAplicada = comissao;
-              break;
-            }
-          }
-        }
-      }
-    } catch (_) {}
-
-    const pix = getPixRuntime();
-    const texto =
-      `✅ *PAGAMENTO CONFIRMADO!*\n\n` +
-      `🆔 ID: ${id}\n` +
-      `💰 Valor creditado: R$ ${valorNumerico(valor)}\n` +
-      (bonusAplicado > 0 ? `🎁 Bônus de depósito: +R$ ${valorNumerico(bonusAplicado)}\n` : '') +
-      `💳 Saldo atual: R$ ${valorNumerico(usuario.saldo)}\n` +
-      `💎 Bônus atual: R$ ${valorNumerico(usuario.bonus || 0)}\n\n` +
-      `Obrigado por recarregar na ${pix.nome}! 🐶`;
-
-    if (sock?.user && userJid) {
-      try {
-        await sock.sendMessage(userJid, {
-          interactive: {
-            body: texto,
-            footer: pix.nome,
-            nativeFlow: {
-              buttons: [
-                btnReply('🏠 Menu Principal', 'menu_principal'),
-                btnReply('📋 Minha Conta', 'menu_minha_conta'),
-              ],
-            },
-          },
-        });
-      } catch (_) {}
-    }
-
-    return {
-      ok: true,
-      id,
-      valor,
-      bonusAplicado,
-      comissaoAplicada,
-      saldoAtual: usuario.saldo,
-    };
-  } catch (e) {
-    console.error('[FLOW2] Erro confirmarPagamentoPix:', e);
-    return { ok: false, erro: e.message };
+    });
   }
 }
 
-function listarPendentes() {
-  const agora = Date.now();
+async function enviarCarrosselParaJid(sock, jid, cards) {
+  for (const card of cards) {
+    try { await enviarCardWhats(sock, jid, card); }
+    catch (e) { console.warn('[P2] Falha enviar card:', e.message); }
+  }
+}
+
+function listarDestinatarios(modo) {
+  const uMap = usuariosMap();
   const lista = [];
-  for (const [userJid, p] of pagamentosPendentes.entries()) {
-    if (p.expiraEm > agora) lista.push({ userJid, ...p });
+  for (const [key, u] of uMap.entries()) {
+    if (!u || u.banned) continue;
+    if (modo === 'nao_afiliado' && u.indicador) continue;
+    const destino = u.chatJid || key;
+    if (destino) lista.push({ key, destino, nome: u.nome || '-', numero: u.numero || '-' });
   }
   return lista;
 }
 
-function cancelarPendente(userJid) {
-  if (pagamentosPendentes.has(userJid)) {
-    pagamentosPendentes.delete(userJid);
-    salvarPendentes();
-    return true;
-  }
-  return false;
+// ============================================================================
+// CANAL
+// ============================================================================
+
+function telaCanal() {
+  const cfg = adminStore.getConfig();
+  const canal = cfg.notificacoes?.canalNotificacoes || '(não configurado)';
+  const template = cfg.mensagens?.canalAbastecimento || '';
+
+  const texto =
+    `📢 *CANAL DE ABASTECIMENTO*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `🆔 JID: \`${canal}\`\n\n` +
+    `📝 Template atual:\n\`${template || '(vazio)'}\`\n\n` +
+    `Use {usuario}, {produto}, {valor}, {data}, {hora}`;
+
+  const kb = Markup.inlineKeyboard([
+    [Markup.button.callback('🆔 Definir JID do canal', 'p2:canal_setjid')],
+    [Markup.button.callback('📝 Editar template', 'p2:canal_template')],
+    [Markup.button.callback('📤 Publicar teste', 'p2:canal_test')],
+    [Markup.button.callback('⬅️ Painel 2', 'p2:home')],
+  ]);
+
+  return { texto, kb };
 }
 
-// ============================================================================
-// HANDLER PRINCIPAL DO FLUXO 2
-// ============================================================================
-
-async function processarFluxoAdicionarSaldo(sock, jid, userJid, buttonId, texto, msgKey) {
+async function mostrar(ctx, texto, kb, edit = true) {
   try {
-    const pix = getPixRuntime();
-
-    if (buttonId === 'menu_adicionar_saldo') {
-      const pendente = verificarPagamentoPendente(userJid);
-      if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
-      return enviarMenuPix(sock, jid);
-    }
-
-    if (buttonId === 'menu_pix') return enviarMenuPix(sock, jid);
-
-    if (buttonId && buttonId.startsWith('pix_valor_')) {
-      const valor = parseInt(buttonId.replace('pix_valor_', ''), 10);
-      if (isNaN(valor) || valor <= 0) return sock.sendMessage(jid, { text: '⚠️ Valor inválido.' });
-      const pendente = verificarPagamentoPendente(userJid);
-      if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
-      return gerarEEnviarPix(sock, jid, userJid, valor);
-    }
-
-    if (buttonId === 'pix_digitar_valor') {
-      const pendente = verificarPagamentoPendente(userJid);
-      if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
-      estadosUsuario.set(userJid, { aguardandoValor: true, msgOriginalKey: msgKey });
-      return enviarPedirValor(sock, jid);
-    }
-
-    if (buttonId === 'pix_cancelar') {
-      estadosUsuario.delete(userJid);
-      return enviarCancelado(sock, jid);
-    }
-
-    const estado = estadosUsuario.get(userJid);
-    if (estado && estado.aguardandoValor && texto) {
-      const textoLimpo = texto.trim().toLowerCase();
-
-      if (PIX_CONFIG.PALAVRAS_CANCELAR.some(p => textoLimpo === p || textoLimpo.includes(p))) {
-        estadosUsuario.delete(userJid);
-        return enviarCancelado(sock, jid);
-      }
-
-      const valor = parseValor(texto);
-      if (valor === null || valor < pix.valorMinimo || valor > pix.valorMaximo) {
-        const tpl = getMsg('f2_valor_invalido', null);
-        const msg = tpl
-          ? renderTemplate(tpl, {
-              min: valorNumerico(pix.valorMinimo),
-              max: valorNumerico(pix.valorMaximo),
-            })
-          : PIX_CONFIG.MSG_VALOR_INVALIDO(pix.valorMinimo, pix.valorMaximo);
-        await sock.sendMessage(jid, { text: msg });
-        return;
-      }
-
-      estadosUsuario.delete(userJid);
-      const pendente = verificarPagamentoPendente(userJid);
-      if (pendente) return enviarPagamentoPendente(sock, jid, pendente);
-      return gerarEEnviarPix(sock, jid, userJid, valor);
-    }
-
-    if (buttonId === 'menu_principal') {
-      return sock.sendMessage(jid, { text: '🏠 Retornando ao menu principal...' });
-    }
-
-    if (buttonId) return enviarMenuPix(sock, jid);
-
-  } catch (error) {
-    console.error('[FLOW2] Erro:', error);
-    try {
-      await sock.sendMessage(jid, {
-        text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.',
-      });
-    } catch (_) {}
+    if (edit) await ctx.editMessageText(texto, { parse_mode: 'Markdown', ...kb });
+    else await ctx.reply(texto, { parse_mode: 'Markdown', ...kb });
+  } catch (_) {
+    try { await ctx.reply(texto, { parse_mode: 'Markdown', ...kb }); } catch (_) {}
   }
 }
 
 // ============================================================================
-// EXPORTS (Object.assign mantém referência estável em dependência circular)
+// REGISTRO
+// ============================================================================
+
+function registrar(bot, helpers) {
+  H = helpers || {};
+
+  bot.action('p2:home', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const { texto, kb } = menuP2();
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:prods:(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const { texto, kb } = listarProdutosPaginado(parseInt(ctx.match[1], 10) || 0);
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:prod:(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const prods = obterProdutos();
+    const prod = prods[parseInt(ctx.match[1], 10)];
+    if (!prod) return ctx.answerCbQuery('Produto não encontrado');
+    const { texto, kb } = cardProduto(prod.id);
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action('p2:novo', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    estadosAdminP2.set(String(ctx.from.id), { acao: 'novo_produto' });
+    const { texto, kb } = telaNovoProduto();
+    await ctx.reply(texto, { parse_mode: 'Markdown', ...kb });
+  });
+
+  bot.action(/^p2:edit:(nome|preco|estoque|link|imagem|desc):(.+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const campo = ctx.match[1];
+    const id = ctx.match[2];
+    const prod = getProduto(id);
+    if (!prod) return ctx.reply('Produto não encontrado.');
+
+    estadosAdminP2.set(String(ctx.from.id), { acao: `edit_${campo}`, produtoId: id });
+    const labels = {
+      nome: 'Nome do produto',
+      preco: 'Preço em reais (ex: 15 ou 15,50)',
+      estoque: 'Estoque (inteiro)',
+      link: 'Link (https://...)',
+      imagem: 'URL da imagem (https://...)',
+      desc: 'Descrição',
+    };
+    await ctx.reply(
+      `✏️ *Editar ${campo}*\n\nProduto: *${prod.nome}*\nAtual: \`${String(prod[campo === 'desc' ? 'descricao' : campo] || '')}\`\n\nNovo valor (${labels[campo]}):`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.action(/^p2:del:(.+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const id = ctx.match[1];
+    const prod = getProduto(id);
+    if (!prod) return ctx.reply('Produto não encontrado.');
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('✅ Confirmar exclusão', `p2:del_yes:${id}`)],
+      [Markup.button.callback('❌ Cancelar', `p2:prod:0`)],
+    ]);
+    await ctx.reply(`🗑️ *Remover produto*\n\nConfirmar remoção de *${prod.nome}*?`, { parse_mode: 'Markdown', ...kb });
+  });
+
+  bot.action(/^p2:del_yes:(.+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery('🗑️ Removido');
+    removerProduto(ctx.match[1]);
+    aplicarProdutosNoFlow3();
+    const { texto, kb } = menuP2();
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action('p2:stock_zero', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('✅ Confirmar zerar', 'p2:stock_zero_yes')],
+      [Markup.button.callback('❌ Cancelar', 'p2:home')],
+    ]);
+    await ctx.reply('🧹 *Zerar estoque de TODOS os produtos?*', { parse_mode: 'Markdown', ...kb });
+  });
+
+  bot.action('p2:stock_zero_yes', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery('🧹 Zerado');
+    const lista = obterProdutos().map(p => ({ ...p, estoque: 0 }));
+    salvarProdutosLista(lista);
+    aplicarProdutosNoFlow3();
+    const { texto, kb } = menuP2();
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action('p2:carrossel', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const { texto, kb } = telaCarrossel();
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:cards:([^:]+):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const { texto, kb } = telaCardsCategoria(ctx.match[1], parseInt(ctx.match[2], 10) || 0);
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:card_new:([^:]+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const id = ctx.match[1];
+    estadosAdminP2.set(String(ctx.from.id), { acao: 'novo_card', produtoId: id });
+    await ctx.reply(
+      `➕ *NOVO CARTÃO DE DEEP LINK*\n\nEnvie:\n` +
+      `\`Título | Descrição | Link | Imagem | Botão\`\n\n` +
+      `Exemplo:\n\`Netflix 4K | Assista em qualquer lugar | https://wa.me/... | https://i.imgur.com/abc.png | Ver oferta\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.action(/^p2:card:([^:]+):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const id = ctx.match[1];
+    const idx = parseInt(ctx.match[2], 10);
+    const c = listarCards(id)[idx];
+    if (!c) return ctx.answerCbQuery('Cartão não encontrado');
+
+    const texto =
+      `🖼️ *CARTÃO #${idx + 1}*\n━━━━━━━━━━━━━━━━━━━━\n` +
+      `Título: *${c.titulo || '-'}*\n` +
+      `Descrição: ${c.descricao || '-'}\n` +
+      `Link: ${c.link || '-'}\n` +
+      `Botão: ${c.botaoTexto || '🔗 Abrir'}\n` +
+      `Imagem: ${c.imagem || '(sem)'}`;
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('📤 Enviar avulso pra mim', `p2:card_sendme:${id}:${idx}`)],
+      [Markup.button.callback('🗑️ Remover cartão', `p2:card_del:${id}:${idx}`)],
+      [Markup.button.callback('⬅️ Cartões', `p2:cards:${id}:0`)],
+    ]);
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:card_sendme:([^:]+):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery('📤 Enviando...');
+    const id = ctx.match[1];
+    const idx = parseInt(ctx.match[2], 10);
+    const c = listarCards(id)[idx];
+    if (!c) return;
+    const s = sock();
+    if (!s?.user) return ctx.reply('❌ WhatsApp não conectado.');
+    const jidDono = H?.OWNER_WHATSAPP_NUMBER ? `${String(H.OWNER_WHATSAPP_NUMBER).replace(/\D/g, '')}@s.whatsapp.net` : null;
+    if (!jidDono) return ctx.reply('❌ OWNER_WHATSAPP_NUMBER não configurado.');
+    try {
+      await enviarCardWhats(s, jidDono, c);
+      await ctx.reply('✅ Cartão enviado!');
+    } catch (e) { await ctx.reply(`❌ Erro: ${e.message}`); }
+  });
+
+  bot.action(/^p2:card_del:([^:]+):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery('🗑️ Removido');
+    const id = ctx.match[1];
+    removerCard(id, parseInt(ctx.match[2], 10));
+    const { texto, kb } = telaCardsCategoria(id, 0);
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action(/^p2:send_cards:(.+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const id = ctx.match[1];
+    const cards = listarCards(id);
+    if (!cards.length) return ctx.reply('⚠️ Nenhum cartão cadastrado.');
+
+    const kb = Markup.inlineKeyboard([
+      [Markup.button.callback('👥 Todos os usuários', `p2:send_go:${id}:todos`)],
+      [Markup.button.callback('🚫 Só não afiliados', `p2:send_go:${id}:nao_afiliado`)],
+      [Markup.button.callback('⬅️ Cartões', `p2:cards:${id}:0`)],
+    ]);
+    await mostrar(ctx, `📤 *Enviar ${cards.length} cartão(ões) para:*`, kb);
+  });
+
+  bot.action('p2:send_single', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    estadosAdminP2.set(String(ctx.from.id), { acao: 'single_card' });
+    await ctx.reply(
+      `📤 *ENVIAR IMAGEM + BOTÃO AVULSO*\n\nEnvie:\n` +
+      `\`Título | Descrição | Link | Imagem | Botão\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.action(/^p2:send_go:([^:]+):(todos|nao_afiliado)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    const id = ctx.match[1];
+    const modo = ctx.match[2];
+    await ctx.answerCbQuery('📤 Enviando...');
+
+    const cards = listarCards(id);
+    if (!cards.length) return ctx.reply('⚠️ Nenhum cartão.');
+
+    const s = sock();
+    if (!s?.user) return ctx.reply('❌ WhatsApp não conectado.');
+
+    const destinos = listarDestinatarios(modo);
+    if (!destinos.length) return ctx.reply('⚠️ Nenhum destinatário.');
+
+    let enviados = 0, falhas = 0;
+    for (const d of destinos) {
+      try {
+        await enviarCarrosselParaJid(s, d.destino, cards);
+        enviados++;
+        await new Promise(r => setTimeout(r, 900));
+      } catch (_) { falhas++; }
+    }
+    await ctx.reply(`✅ *Envio concluído!*\n\nEnviados: ${enviados}\nFalhas: ${falhas}`);
+  });
+
+  bot.action('p2:canal', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    const { texto, kb } = telaCanal();
+    await mostrar(ctx, texto, kb);
+  });
+
+  bot.action('p2:canal_setjid', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    estadosAdminP2.set(String(ctx.from.id), { acao: 'canal_jid' });
+    await ctx.reply('🆔 Envie o JID do canal/grupo (ex: `1203630...@newsletter` ou `1203630...@g.us`):', { parse_mode: 'Markdown' });
+  });
+
+  bot.action('p2:canal_template', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery();
+    estadosAdminP2.set(String(ctx.from.id), { acao: 'canal_template' });
+    await ctx.reply(
+      `📝 *Template de Abastecimento*\n\nUse:\n{usuario} {produto} {valor} {data} {hora}\n\nExemplo:\n\`🛍 LOGIN COMPRADO\n\n👤 Usuário: {usuario}\n📺 Serviço: {produto}\n💰 Valor: R$ {valor}\n📅 {data} {hora}\``,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.action('p2:canal_test', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    await ctx.answerCbQuery('📤 Publicando...');
+    const s = sock();
+    const cfg = adminStore.getConfig();
+    const canal = cfg.notificacoes?.canalNotificacoes;
+    if (!s?.user) return ctx.reply('❌ WhatsApp não conectado.');
+    if (!canal) return ctx.reply('❌ Configure o JID do canal primeiro.');
+
+    const template = cfg.mensagens?.canalAbastecimento ||
+      `🛍 LOGIN COMPRADO\n\n👤 Usuário: {usuario}\n📺 Serviço: {produto}\n💰 Valor: R$ {valor}\n📅 {data} {hora}`;
+    const agora = new Date();
+    const msg = template
+      .replace(/{usuario}/g, '554499564227')
+      .replace(/{produto}/g, 'NETFLIX PREMIUM')
+      .replace(/{valor}/g, '15,00')
+      .replace(/{data}/g, agora.toLocaleDateString('pt-BR'))
+      .replace(/{hora}/g, agora.toLocaleTimeString('pt-BR', { hour12: false }));
+
+    try {
+      await s.sendMessage(canal, { text: msg });
+      await ctx.reply('✅ Mensagem de teste enviada no canal!');
+    } catch (e) { await ctx.reply(`❌ Erro: ${e.message}`); }
+  });
+
+  // ---------- TEXTOS ----------
+  bot.on('text', async (ctx, next) => {
+    const tgId = String(ctx.from?.id || '');
+    const estado = estadosAdminP2.get(tgId);
+    if (!estado) return next();
+
+    const txt = (ctx.message.text || '').trim();
+    if (txt.startsWith('/')) { estadosAdminP2.delete(tgId); return next(); }
+
+    try {
+      if (estado.acao === 'novo_produto') {
+        estadosAdminP2.delete(tgId);
+        const partes = txt.split('|').map(p => p.trim());
+        const nome = partes[0];
+        if (!nome) return ctx.reply('❌ Nome obrigatório.');
+        const preco = Math.max(0, Math.round(parseFloat((partes[1] || '0').replace(',', '.')) * 100)) || 0;
+        const estoque = parseInt(partes[2] || '0', 10) || 0;
+        const link = partes[3] && partes[3] !== '-' ? partes[3] : '';
+        const imagem = partes[4] && partes[4] !== '-' ? partes[4] : '';
+        const descricao = partes[5] || '';
+
+        const lista = obterProdutos();
+        let id = slugify(nome);
+        while (lista.some(p => p.id === id)) id = `${id}_${Math.floor(Math.random() * 99)}`;
+
+        lista.push({ id, nome, descricao, preco, estoque, link, imagem });
+        salvarProdutosLista(lista);
+        aplicarProdutosNoFlow3();
+
+        return ctx.reply(
+          `✅ *Produto criado!*\n\nID: \`${id}\`\nNome: *${nome}*\n💰 ${money(preco)}\n📦 Est: ${estoque}`,
+          { parse_mode: 'Markdown', ...cardProduto(id).kb }
+        );
+      }
+
+      if (estado.acao && estado.acao.startsWith('edit_')) {
+        estadosAdminP2.delete(tgId);
+        const campo = estado.acao.replace('edit_', '');
+        const id = estado.produtoId;
+        const prod = getProduto(id);
+        if (!prod) return ctx.reply('Produto não encontrado.');
+
+        const patch = {};
+        if (campo === 'nome') patch.nome = txt;
+        else if (campo === 'preco') {
+          const preco = Math.max(0, Math.round(parseFloat(txt.replace(',', '.')) * 100));
+          if (isNaN(preco)) return ctx.reply('❌ Preço inválido.');
+          patch.preco = preco;
+        } else if (campo === 'estoque') {
+          const qtd = parseInt(txt, 10);
+          if (isNaN(qtd) || qtd < 0) return ctx.reply('❌ Estoque inválido.');
+          patch.estoque = qtd;
+        } else if (campo === 'link') patch.link = txt;
+        else if (campo === 'imagem') patch.imagem = txt;
+        else if (campo === 'desc') patch.descricao = txt;
+
+        atualizarProduto(id, patch);
+        aplicarProdutosNoFlow3();
+        const { texto, kb } = cardProduto(id);
+        return ctx.reply(`✅ Atualizado!\n\n${texto}`, { parse_mode: 'Markdown', ...kb });
+      }
+
+      if (estado.acao === 'novo_card') {
+        estadosAdminP2.delete(tgId);
+        const partes = txt.split('|').map(p => p.trim());
+        const titulo = partes[0] || 'Promoção';
+        const descricao = partes[1] && partes[1] !== '-' ? partes[1] : '';
+        const link = partes[2] && partes[2] !== '-' ? partes[2] : '';
+        const imagem = partes[3] && partes[3] !== '-' ? partes[3] : '';
+        const botaoTexto = partes[4] && partes[4] !== '-' ? partes[4] : '🔗 Abrir';
+        if (!link) return ctx.reply('❌ Link obrigatório.');
+
+        adicionarCard(estado.produtoId, { titulo, descricao, link, imagem, botaoTexto });
+        const { texto, kb } = telaCardsCategoria(estado.produtoId, 0);
+        return ctx.reply(`✅ Cartão adicionado!\n\n${texto}`, { parse_mode: 'Markdown', ...kb });
+      }
+
+      if (estado.acao === 'single_card') {
+        estadosAdminP2.delete(tgId);
+        const partes = txt.split('|').map(p => p.trim());
+        const card = {
+          titulo: partes[0] || 'Promoção',
+          descricao: partes[1] && partes[1] !== '-' ? partes[1] : '',
+          link: partes[2] || '',
+          imagem: partes[3] && partes[3] !== '-' ? partes[3] : '',
+          botaoTexto: partes[4] && partes[4] !== '-' ? partes[4] : '🔗 Abrir',
+        };
+        if (!card.link) return ctx.reply('❌ Link obrigatório.');
+
+        cacheP2.set(tgId, { singleCard: card });
+        const kb = Markup.inlineKeyboard([
+          [Markup.button.callback('👥 Todos', 'p2:single_go:todos')],
+          [Markup.button.callback('🚫 Não afiliados', 'p2:single_go:nao_afiliado')],
+          [Markup.button.callback('👤 Número específico', 'p2:single_go:numero')],
+        ]);
+        return ctx.reply('📤 Para quem enviar?', { parse_mode: 'Markdown', ...kb });
+      }
+
+      if (estado.acao === 'canal_jid') {
+        estadosAdminP2.delete(tgId);
+        adminStore.setConfigPath('notificacoes.canalNotificacoes', txt);
+        const { texto, kb } = telaCanal();
+        return ctx.reply(`✅ JID salvo!\n\n${texto}`, { parse_mode: 'Markdown', ...kb });
+      }
+
+      if (estado.acao === 'canal_template') {
+        estadosAdminP2.delete(tgId);
+        adminStore.setConfigPath('mensagens.canalAbastecimento', txt);
+        const { texto, kb } = telaCanal();
+        return ctx.reply(`✅ Template salvo!\n\n${texto}`, { parse_mode: 'Markdown', ...kb });
+      }
+
+      if (estado.acao === 'single_numero') {
+        estadosAdminP2.delete(tgId);
+        const card = cacheP2.get(tgId)?.singleCard;
+        if (!card) return ctx.reply('❌ Cartão não encontrado.');
+        const numero = txt.replace(/\D/g, '');
+        const s = sock();
+        if (!s?.user) return ctx.reply('❌ WhatsApp não conectado.');
+        try {
+          await enviarCardWhats(s, `${numero}@s.whatsapp.net`, card);
+          return ctx.reply('✅ Enviado!');
+        } catch (e) { return ctx.reply(`❌ Erro: ${e.message}`); }
+      }
+
+      return next();
+    } catch (e) {
+      console.error('[PAINEL2] Erro:', e);
+      estadosAdminP2.delete(tgId);
+      return ctx.reply('⚠️ Erro.');
+    }
+  });
+
+  bot.action(/^p2:single_go:(todos|nao_afiliado|numero)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCbQuery('⛔');
+    const modo = ctx.match[1];
+    const tgId = String(ctx.from.id);
+    const card = cacheP2.get(tgId)?.singleCard;
+    if (!card) return ctx.answerCbQuery('Card não encontrado');
+
+    if (modo === 'numero') {
+      estadosAdminP2.set(tgId, { acao: 'single_numero' });
+      await ctx.answerCbQuery();
+      return ctx.reply('👤 Envie o número (DDI + DDD):');
+    }
+
+    await ctx.answerCbQuery('📤 Enviando...');
+    const destinos = listarDestinatarios(modo);
+    const s = sock();
+    if (!s?.user) return ctx.reply('❌ WhatsApp não conectado.');
+    if (!destinos.length) return ctx.reply('⚠️ Nenhum destinatário.');
+
+    let enviados = 0, falhas = 0;
+    for (const d of destinos) {
+      try {
+        await enviarCardWhats(s, d.destino, card);
+        enviados++;
+        await new Promise(r => setTimeout(r, 900));
+      } catch (_) { falhas++; }
+    }
+    await ctx.reply(`✅ *Envio concluído!*\n\nEnviados: ${enviados}\nFalhas: ${falhas}`);
+  });
+
+  console.log('[PAINEL2] Handlers registrados.');
+}
+
+// ============================================================================
+// EXPORTS
 // ============================================================================
 
 Object.assign(module.exports, {
-  processarFluxoAdicionarSaldo,
-  enviarMenuPix,
-  enviarPagamentoPendente,
-  gerarEEnviarPix,
-  verificarPagamentoPendente,
-  confirmarPagamentoPix,
-  listarPendentes,
-  cancelarPendente,
-  gerarPixCode,
-  gerarBannerPng,
-  getPixBanner,
-  gerarIdPagamento,
-  parseValor,
-  formatarValor,
-  valorNumerico,
-  pagamentosPendentes,
-  estadosUsuario,
-  PIX_CONFIG,
+  registrar,
+  obterProdutos,
+  getProduto,
+  atualizarProduto,
+  removerProduto,
+  salvarProdutosLista,
+  aplicarProdutosNoFlow3,
+  listarCards,
+  adicionarCard,
+  removerCard,
+  enviarCardWhats,
+  enviarCarrosselParaJid,
+  estadosAdminP2,
 });
