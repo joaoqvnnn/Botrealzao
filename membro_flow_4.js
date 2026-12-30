@@ -928,7 +928,7 @@ function registrar(bot, helpers) {
 }
 
 // ============================================================================
-// FLUXO WHATSAPP — MINHA CONTA / BÔNUS (ADICIONADO PARA CORRIGIR O ERRO)
+// SHIM WHATSAPP — CONTA / BÔNUS (mínimo para o erro parar)
 // ============================================================================
 
 const estadosBonus = new Map();
@@ -936,7 +936,6 @@ const estadosBonus = new Map();
 const CONTA_CONFIG = {
   LOJA_NOME: process.env.LOJA_NOME || 'DOGUINHA STORE',
   TIMEOUT_BONUS_SEGUNDOS: 80,
-
   MSG_MINHA_CONTA: (d) => render(getMsg('f4_minha_conta'), {
     nome: d.nome || '-', telegramId: d.telegramId || '-', numero: d.numero || '-',
     indicador: d.indicador || '-', cargo: d.cargo || 'Cliente',
@@ -962,195 +961,113 @@ function btnReplyWhats(text, id) {
   return { type: 'quick_reply', name: 'quick_reply', text: label, id, buttonParamsJson: params, paramsJson: params };
 }
 
-async function enviarMinhaContaWhats(sock, jid, usuario) {
-  const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
-  const texto = CONTA_CONFIG.MSG_MINHA_CONTA({
-    nome: usuario.nome || '-',
-    telegramId: usuario.telegramId || '-',
-    numero: usuario.numero || '-',
-    indicador: usuario.indicador || '-',
-    cargo: usuario.cargo || 'Cliente',
-    saldo: usuario.saldo || 0,
-    bonus: usuario.bonus || 0,
-  });
-
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: texto,
-      footer: loja,
-      nativeFlow: {
-        buttons: [
-          btnReplyWhats('🛍️ Minhas Compras', 'conta_minhas_compras'),
-          btnReplyWhats('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
-          btnReplyWhats('🏠 Menu Principal', 'menu_principal'),
-        ],
-      },
-    },
-  });
-}
-
-async function enviarMinhasComprasWhats(sock, jid, usuario) {
-  const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
-  const compras = Array.isArray(usuario.compras) ? usuario.compras : [];
-
-  if (!compras.length) {
-    return sock.sendMessage(jid, {
-      interactive: {
-        body: CONTA_CONFIG.MSG_HISTORICO_VAZIO_CAPTION,
-        footer: loja,
-        nativeFlow: { buttons: [btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
-      },
-    });
-  }
-
-  const resumo = compras.map((c, i) =>
-    `${i + 1}. *${c.nome || c.id}* — R$ ${money(c.preco || 0)}${c.link ? `\n🔗 ${c.link}` : ''}`
-  ).join('\n\n');
-
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: `🛍️ *Minhas Compras*\n\n${resumo}`.slice(0, 3500),
-      footer: loja,
-      nativeFlow: {
-        buttons: [
-          btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'),
-          btnReplyWhats('🏠 Menu Principal', 'menu_principal'),
-        ],
-      },
-    },
-  });
-}
-
-async function iniciarResgateBonusWhats(sock, jid, userJid, usuario) {
-  const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
-  const bonus = Number(usuario.bonus || 0);
-
-  if (bonus <= 0) {
-    return sock.sendMessage(jid, {
-      interactive: {
-        body: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO,
-        footer: loja,
-        nativeFlow: {
-          buttons: [
-            btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'),
-            btnReplyWhats('🏠 Menu Principal', 'menu_principal'),
-          ],
-        },
-      },
-    });
-  }
-
-  const estado = estadosBonus.get(userJid) || {};
-  estado.aguardandoValorBonus = true;
-  estado.expiraEm = Date.now() + (CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS * 1000);
-  estadosBonus.set(userJid, estado);
-
-  const texto = CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus);
-
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: texto,
-      footer: loja,
-      nativeFlow: {
-        buttons: [
-          btnReplyWhats('❌ Cancelar', 'conta_cancelar_bonus'),
-          btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'),
-        ],
-      },
-    },
-  });
-}
-
-async function processarValorBonusWhats(sock, jid, userJid, texto, usuario) {
-  const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
-  const estado = estadosBonus.get(userJid);
-  if (!estado?.aguardandoValorBonus) return;
-
-  if (estado.expiraEm && Date.now() > estado.expiraEm) {
-    estado.aguardandoValorBonus = false;
-    estadosBonus.set(userJid, estado);
-    return sock.sendMessage(jid, { text: CONTA_CONFIG.MSG_BONUS_EXPIRADO });
-  }
-
-  const limpo = String(texto).replace(/R\$/gi, '').replace(/\s/g, '').replace(',', '.').trim();
-  const num = parseFloat(limpo);
-  const bonusDisponivel = Number(usuario.bonus || 0);
-  const centavos = Math.round(num * 100);
-
-  if (isNaN(num) || centavos <= 0 || centavos > bonusDisponivel) {
-    const msg = CONTA_CONFIG.MSG_BONUS_VALOR_INVALIDO(bonusDisponivel);
-    return sock.sendMessage(jid, { text: msg });
-  }
-
-  const saldoAnterior = Number(usuario.saldo || 0);
-  usuario.bonus = bonusDisponivel - centavos;
-  usuario.saldo = saldoAnterior + centavos;
-
-  estado.aguardandoValorBonus = false;
-  estadosBonus.set(userJid, estado);
-
-  const msg = CONTA_CONFIG.MSG_BONUS_CONVERTIDO(centavos, saldoAnterior, usuario.saldo);
-
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: msg,
-      footer: loja,
-      nativeFlow: {
-        buttons: [
-          btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'),
-          btnReplyWhats('🏠 Menu Principal', 'menu_principal'),
-        ],
-      },
-    },
-  });
-}
-
-async function cancelarBonusWhats(sock, jid, userJid) {
-  const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
-  const estado = estadosBonus.get(userJid);
-  if (estado) {
-    estado.aguardandoValorBonus = false;
-    estadosBonus.set(userJid, estado);
-  }
-  await sock.sendMessage(jid, {
-    interactive: {
-      body: CONTA_CONFIG.MSG_BONUS_CANCELADO,
-      footer: loja,
-      nativeFlow: { buttons: [btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
-    },
-  });
-}
-
 async function processarFluxoConta(sock, jid, userJid, buttonId, textoRecebido, usuario) {
   try {
-    if (!usuario || typeof usuario !== 'object') {
-      usuario = { saldo: 0, bonus: 0, compras: [], nome: 'Usuário' };
-    }
+    if (!usuario || typeof usuario !== 'object') usuario = { saldo: 0, bonus: 0, compras: [], nome: 'Usuário' };
+    const loja = adminStore.getConfig()?.loja?.nome || CONTA_CONFIG.LOJA_NOME;
 
     if (buttonId === 'menu_minha_conta') {
-      return enviarMinhaContaWhats(sock, jid, usuario);
+      const texto = CONTA_CONFIG.MSG_MINHA_CONTA({
+        nome: usuario.nome || '-', telegramId: usuario.telegramId || '-', numero: usuario.numero || '-',
+        indicador: usuario.indicador || '-', cargo: usuario.cargo || 'Cliente',
+        saldo: usuario.saldo || 0, bonus: usuario.bonus || 0,
+      });
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: texto, footer: loja,
+          nativeFlow: { buttons: [
+            btnReplyWhats('🛍️ Minhas Compras', 'conta_minhas_compras'),
+            btnReplyWhats('💎 Resgatar Bônus', 'conta_resgatar_bonus'),
+            btnReplyWhats('🏠 Menu Principal', 'menu_principal'),
+          ] },
+        },
+      });
+      return;
     }
+
     if (buttonId === 'conta_minhas_compras') {
-      return enviarMinhasComprasWhats(sock, jid, usuario);
+      const compras = Array.isArray(usuario.compras) ? usuario.compras : [];
+      if (!compras.length) {
+        await sock.sendMessage(jid, {
+          interactive: {
+            body: CONTA_CONFIG.MSG_HISTORICO_VAZIO_CAPTION, footer: loja,
+            nativeFlow: { buttons: [btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
+          },
+        });
+        return;
+      }
+      const resumo = compras.map((c, i) => `${i + 1}. *${c.nome || c.id}* — R$ ${money(c.preco || 0)}`).join('\n\n');
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: `🛍️ *Minhas Compras*\n\n${resumo}`.slice(0, 3500), footer: loja,
+          nativeFlow: { buttons: [btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'), btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
+        },
+      });
+      return;
     }
+
     if (buttonId === 'conta_resgatar_bonus') {
-      return iniciarResgateBonusWhats(sock, jid, userJid, usuario);
+      const bonus = Number(usuario.bonus || 0);
+      if (bonus <= 0) {
+        await sock.sendMessage(jid, {
+          interactive: {
+            body: CONTA_CONFIG.MSG_RESGATAR_BONUS_SEM_SALDO, footer: loja,
+            nativeFlow: { buttons: [btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'), btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
+          },
+        });
+        return;
+      }
+      const estado = estadosBonus.get(userJid) || {};
+      estado.aguardandoValorBonus = true;
+      estado.expiraEm = Date.now() + (CONTA_CONFIG.TIMEOUT_BONUS_SEGUNDOS * 1000);
+      estadosBonus.set(userJid, estado);
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: CONTA_CONFIG.MSG_RESGATAR_BONUS_PERGUNTA(bonus), footer: loja,
+          nativeFlow: { buttons: [btnReplyWhats('❌ Cancelar', 'conta_cancelar_bonus'), btnReplyWhats('📋 Minha Conta', 'menu_minha_conta')] },
+        },
+      });
+      return;
     }
+
     if (buttonId === 'conta_cancelar_bonus') {
-      return cancelarBonusWhats(sock, jid, userJid);
+      const estado = estadosBonus.get(userJid);
+      if (estado) { estado.aguardandoValorBonus = false; estadosBonus.set(userJid, estado); }
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: CONTA_CONFIG.MSG_BONUS_CANCELADO, footer: loja,
+          nativeFlow: { buttons: [btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
+        },
+      });
+      return;
     }
 
     const estado = estadosBonus.get(userJid);
     if (!buttonId && textoRecebido && estado?.aguardandoValorBonus) {
-      return processarValorBonusWhats(sock, jid, userJid, textoRecebido, usuario);
+      const limpo = String(textoRecebido).replace(/R\$/gi, '').replace(/\s/g, '').replace(',', '.').trim();
+      const num = parseFloat(limpo);
+      const bonusDisponivel = Number(usuario.bonus || 0);
+      const centavos = Math.round(num * 100);
+      if (isNaN(num) || centavos <= 0 || centavos > bonusDisponivel) {
+        await sock.sendMessage(jid, { text: CONTA_CONFIG.MSG_BONUS_VALOR_INVALIDO(bonusDisponivel) });
+        return;
+      }
+      const saldoAnterior = Number(usuario.saldo || 0);
+      usuario.bonus = bonusDisponivel - centavos;
+      usuario.saldo = saldoAnterior + centavos;
+      estado.aguardandoValorBonus = false;
+      estadosBonus.set(userJid, estado);
+      await sock.sendMessage(jid, {
+        interactive: {
+          body: CONTA_CONFIG.MSG_BONUS_CONVERTIDO(centavos, saldoAnterior, usuario.saldo), footer: loja,
+          nativeFlow: { buttons: [btnReplyWhats('📋 Minha Conta', 'menu_minha_conta'), btnReplyWhats('🏠 Menu Principal', 'menu_principal')] },
+        },
+      });
+      return;
     }
   } catch (error) {
     console.error('[FLOW4] Erro:', error);
-    try {
-      await sock.sendMessage(jid, {
-        text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.',
-      });
-    } catch (_) {}
+    try { await sock.sendMessage(jid, { text: '⚠️ Ocorreu um erro ao processar sua solicitação. Tente novamente.' }); } catch (_) {}
   }
 }
 
